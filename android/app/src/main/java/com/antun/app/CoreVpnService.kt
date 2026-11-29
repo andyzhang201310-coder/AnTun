@@ -118,6 +118,12 @@ class CoreVpnService : VpnService() {
         NativeCore.setProtector(this)
         val home = filesDir.absolutePath
         NativeCore.init(home)
+        // 端点探测会临时占用同一个内核（换成 N 条 WireGuard 出站的配置）。
+        // 用户扫着端点又点连接时，必须先把它收掉，否则两套配置互相顶、连接会莫名失败。
+        if (WarpProbe.busy) {
+            Log.w(TAG, "端点探测正在进行，先停掉探测内核再连接")
+            runCatching { NativeCore.stop() }
+        }
         runCatching { NativeCore.setLog("$home/antun/core.log") }
             .onFailure { Log.w(TAG, "内核日志重定向失败", it) }
 

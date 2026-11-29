@@ -113,9 +113,13 @@ object AppUpdate {
             put("publishedAt", 0)
             return@apply
         }
+        // 线上 Release 可能**落后于**当前安装版本（本地构建的测试包、或刚发完又改了代码）。
+        // 这时把 Release 的真实版本号原样显示出来，就会出现「当前 1.9.3 / 最新 1.9.2」这种
+        // 自相矛盾的界面。只有确实有新版本时才回传线上版本号，否则按当前版本算。
+        val updatable = newer(asset.version, current)
         put("currentVersion", current)
-        put("latestVersion", asset.version)
-        put("available", newer(asset.version, current))
+        put("latestVersion", if (updatable) asset.version else current)
+        put("available", updatable)
         put("notes", asset.notes)
         put("size", asset.size)
         put("assetName", asset.name)

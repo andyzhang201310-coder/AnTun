@@ -1037,16 +1037,36 @@ textarea::placeholder {
   .field-row.is-stacked .proto-select { width: 100%; }
   .field-row.is-stacked .proto-readonly { width: 100%; justify-content: center; }
 
-  /* 规则行：窄屏改成两行——类型 + 值 +「内置」在上，策略 + 删除在下。
-     原来是单行硬挤，只要地址长一点「内置」就被挤到下一行（与类型徽标错位）。 */
-  .rule-row {
-    display: grid; grid-template-columns: 44px minmax(0, 1fr) auto;
-    column-gap: 10px; row-gap: 8px; align-items: center;
+  /* 规则行：手机上**单行不折行**，字号再收一档；整行超宽时由 .rule-scroll
+     横向滚动（滚动条贴在列表底部），而不是把「内置」徽标挤到第二行。
+     之前是两行网格（类型/值/内置 在上，策略/删除 在下），行高翻倍且行数一多就要划很久。 */
+  .rule-scroll {
+    overflow-x: auto; overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    scrollbar-width: thin;
+    /* 拇指能贴到屏幕边缘划，不至于被卡片内边距挡住 */
+    margin: 0 -4px;
+    padding: 0 4px 2px;
   }
-  .rule-row > .switch { grid-column: 1; grid-row: 1 / 3; align-self: center; }
-  .rule-row > .field-label { grid-column: 2 / 4; grid-row: 1; min-width: 0; }
-  .rule-row > .badge { grid-column: 2; grid-row: 2; justify-self: start; }
-  .rule-row > .btn { grid-column: 3; grid-row: 2; justify-self: end; }
+  .rule-scroll::-webkit-scrollbar { height: 6px; }
+  .rule-scroll::-webkit-scrollbar-track { background: transparent; }
+  .rule-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
+
+  .rule-row {
+    display: flex; flex-wrap: nowrap; align-items: center;
+    gap: 6px; padding: 9px 0;
+    /* max-content：让整行按内容撑开，超出部分交给外层滚动，绝不换行 */
+    min-width: max-content; white-space: nowrap;
+  }
+  .rule-row > .switch { flex: none; }
+  .rule-row > .field-label { flex: none; min-width: 0; }
+  .rule-row .rule-title { font-size: 11px; gap: 4px; }
+  /* 徽标内联字号 10px 写死在 TSX 里，这里必须 !important 才收得下来 */
+  .rule-row .rule-title .badge { font-size: 9px !important; padding: 2px 5px; }
+  .rule-row .rule-value { overflow: visible; text-overflow: clip; font-size: 11px; }
+  .rule-row > .badge { flex: none; margin-left: 0; font-size: 9.5px; padding: 2px 6px; }
+  .rule-row > .btn { flex: none; padding: 3px 5px; }
 
   /* 说明文字尽量不掉单字：balance 只在 2~6 行的短段落生效，长段落自动回落到普通折行 */
   .field-label .d, .card .muted { text-wrap: balance; }

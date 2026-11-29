@@ -101,6 +101,13 @@ export class DesktopAdapter implements EngineAdapter {
   private connected = false
   private fails = 0
   private probing = false
+  /**
+   * 上一次 scan 里端点探测失败/跳过的原因（空 = 探测正常或无需探测）。
+   * 探测失败时仍然返回一份「未探测」的端点列表（不至于让列表空掉），
+   * 但调用方需要知道「这次其实没测」——否则用户看到按钮转了一圈、数字没变，
+   * 会以为是按钮坏了。
+   */
+  lastScanNote = ''
 
   constructor(port: number, apiPort: number) {
     this.port = port
@@ -116,25 +123,36 @@ export class DesktopAdapter implements EngineAdapter {
   async scan(opts?: { protocol?: Protocol }): Promise<Endpoint[]> {
     const protocol = opts?.protocol || 'awg'
     const base = makeEndpoints(protocol)
+    this.lastScanNote = ''
     // MASQUE 端点固定，没有可择优的候选
     if (protocol.startsWith('masque')) return base
 
     let cred: WarpCredential | null = null
     try {
       cred = await this.desk.loadCredential() as WarpCredential | null
-    } catch {
+    } catch (e: any) {
+      this.lastScanNote = `读取 WARP 凭证失败：${e?.message || e}`
       return base
     }
-    if (!cred?.privateKey || !cred?.peerPublicKey) return base
+    if (!cred?.privateKey || !cred?.peerPublicKey) {
+      this.lastScanNote = '尚未配置 WARP 凭证'
+      return base
+    }
 
-    // Rust 侧用真实凭证逐端点握手测速：不可达的端点会返回 rtt=-1
+    // 桥接层用真实凭证逐端点握手测速：不可达的端点会返回 rtt=-1
     try {
       const probes = await this.desk.probeEndpoints(cred, base.map((e) => e.host), WARP_PORT, 0)
       const map = new Map<string, number>()
       for (const p of probes) map.set(p.host, p.ok ? p.rtt : -1)
-      if (!map.size) return base
+      if (!map.size) {
+        this.lastScanNote = '端点探测没有返回任何结果'
+        return base
+      }
       return makeEndpoints(protocol, map)
-    } catch {
+    } catch (e: any) {
+      // 已连接时安卓端会明确拒绝（不能为了探测把在用隧道顶掉），
+      // 把这个原因带出去给用户看，而不是静默返回一份没测过的列表。
+      this.lastScanNote = e?.message || String(e)
       return base
     }
   }

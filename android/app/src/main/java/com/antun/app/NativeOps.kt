@@ -254,8 +254,11 @@ object NativeOps {
             }
         }
 
-        // 端点握手探测需要 wgtun/boringtun 级别的实现，留到后续里程碑
-        "probeEndpoints" -> throw BridgeUnsupported(pending(method))
+        // WARP 端点探测：临时起一个内核，把每个候选端点写成 WireGuard 出站，
+        // 调 /group/PROBE/delay 让内核自己并发测真实握手（见 WarpProbe）。
+        // 之前这里直接报「未接入」，前端把异常吞掉后界面毫无变化 ——
+        // 这就是「首页扫描端点 / 节点页扫描最优点了没反应」的原因。
+        "probeEndpoints" -> WarpProbe.probe(activity, a)
 
         // ── 订阅与测速 ──────────────────────────────────────────
         // 只负责把订阅文本抓回来（原生 HTTP 没有 CORS 限制），解析在前端做：

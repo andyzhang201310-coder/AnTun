@@ -61,6 +61,13 @@ object NodeTester {
     @Volatile private var coreUp = false
     @Volatile private var sessionDir: File? = null
 
+    /**
+     * 测速内核是否正被本模块占用。
+     * 端点探测（[WarpProbe]）要临时换内核配置，必须先确认这里没人在用，
+     * 否则两边的 start/stop 会互相把对方的配置顶掉。
+     */
+    val coreRunning: Boolean get() = coreUp
+
     private val pool = Executors.newFixedThreadPool(8) { r ->
         Thread(r, "antun-node-test").apply { isDaemon = true }
     }

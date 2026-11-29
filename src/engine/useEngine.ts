@@ -520,8 +520,28 @@ export function useEngine() {
       const filtered = allowed.length ? endpoints.filter((e) => allowed.includes(e.country)) : endpoints
       const finalList = filtered.length ? filtered : endpoints
       s.setEndpoints(finalList)
-      s.log('INFO', `probe group ok: ${finalList.length}/${endpoints.length}`)
-      s.addHistory(`scan ok: ${finalList.length} endpoints`)
+      // 探测是否真的跑了：桥接层探测失败（已连接、无凭证、内核不可用）时
+      // 只会返回一份「未探测」的列表，界面数字不变，用户会以为按钮坏了。
+      // 这里把原因捞出来写日志 + 在手机上直接弹一条提示。
+      const isMasque = s.settings.proto.startsWith('masque')
+      const note = (adapter as any).lastScanNote as string | undefined
+      const reachable = finalList.filter((e) => e.latency > 0).length
+      if (note) {
+        s.log('WARN', `endpoint probe skipped: ${note}`)
+        s.addHistory(`scan: ${note}`, false)
+        if (/Android/i.test(navigator.userAgent)) (window as any).AnTunDesktop?.toast?.(note)
+      } else if (!isMasque) {
+        s.log('INFO', `scan ok: ${finalList.length} endpoints, ${reachable} reachable`)
+        s.addHistory(`scan ok: ${reachable}/${finalList.length} reachable`)
+        if (!reachable && /Android/i.test(navigator.userAgent)) {
+          const why = '扫描完成，但没有端点通过握手：本机网络可能拦了 WARP 的 UDP'
+          s.log('WARN', why)
+          ;(window as any).AnTunDesktop?.toast?.(why)
+        }
+      } else {
+        s.log('INFO', `scan ok: ${finalList.length} endpoints (masque)`)
+        s.addHistory(`scan ok: ${finalList.length} endpoints`)
+      }
       return finalList
     } catch (e: any) {
       s.log('ERROR', `scan failed: ${e.message}`)

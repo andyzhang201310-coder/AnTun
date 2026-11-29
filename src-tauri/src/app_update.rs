@@ -270,14 +270,18 @@ fn launch_installer(app: &AppHandle, installer: &Path) -> Result<(), String> {
 pub fn app_update_check() -> Result<AppUpdateInfo, String> {
     let manifest = read_manifest()?;
     let current = env!("CARGO_PKG_VERSION").to_string();
+    let newer = is_newer(&manifest.version, &current);
     Ok(AppUpdateInfo {
-        current_version: current.clone(),
-        latest_version: manifest.version.clone(),
+        // 清单版本可能低于本地版本（本地构建的测试包/刚改完还没发版）。
+        // 原样回传会出现「当前 1.9.3 / 最新 1.9.2」这种自相矛盾的界面，
+        // 所以只有确实更新时才给线上版本号。
+        latest_version: if newer { manifest.version.clone() } else { current.clone() },
         notes: manifest.notes,
-        available: is_newer(&manifest.version, &current),
+        available: newer,
         size: manifest.asset.size,
         published_at: manifest.published_at,
         asset_name: manifest.asset.name,
+        current_version: current,
     })
 }
 

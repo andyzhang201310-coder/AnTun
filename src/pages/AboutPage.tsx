@@ -126,11 +126,15 @@ export function AboutPage() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
           <span className="badge">{t('appCurrentVersion')}: {appVersion || '—'}</span>
           {appUpdate && (
-            <span className={`badge ${appUpdate.available ? 'badge-orange' : 'badge-green'}`}>
-              {t('appLatestVersion')}: {appUpdate.latestVersion}
-            </span>
+            appUpdate.available
+              // 有新版本才显示线上版本号；否则显示「已是最新」——
+              // 线上 Release 落后于本地测试包时，直接显示更低的版本号会自相矛盾
+              ? <span className="badge badge-orange">{t('appLatestVersion')}: {appUpdate.latestVersion}</span>
+              : <span className="badge badge-green">{t('appUpdateNone')}</span>
           )}
-          {!!appUpdate?.size && <span className="muted" style={{ fontSize: 11 }}>{formatBytes(appUpdate.size)}</span>}
+          {!!appUpdate?.available && !!appUpdate.size && (
+            <span className="muted" style={{ fontSize: 11 }}>{formatBytes(appUpdate.size)}</span>
+          )}
         </div>
         {!!appUpdate?.notes && (
           <div className="release-notes muted" title={appUpdate.notes}>

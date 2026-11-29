@@ -95,24 +95,27 @@ export function RulesPage() {
           </Card>
 
           <Card title={t('ruleList')} sub={`${rules.length} rules`}>
-            <div className="stack" style={{ gap: 0 }}>
-              {rules.map((r) => (
-                <div key={r.id} className="field-row rule-row" style={{ opacity: r.enabled ? 1 : .5 }}>
-                  <Toggle checked={r.enabled} onChange={() => store.toggleRule(r.id)} disabled={r.builtin && r.type === 'MATCH'} />
-                  <div className="field-label">
-                    {/* 类型徽标 + 值 + 「内置」：值单行省略，徽标不参与压缩，
-                        窄屏改由 .rule-row 网格排成两行，不再把「内置」挤到下一行 */}
-                    <div className="t mono rule-title" title={r.value || undefined}>
-                      <span className="badge badge-gray" style={{ fontSize: 10 }}>{r.type}</span>
-                      <span className="rule-value">{r.value || '—'}</span>
-                      {r.builtin && <span className="badge badge-blue" style={{ fontSize: 10 }}>{t('builtin')}</span>}
+            {/* rule-scroll：手机上整行不折行，宽度超出时在列表下方出现横向滚动条，
+                宁可左右划也不要「内置」被挤到第二行 */}
+            <div className="rule-scroll">
+              <div className="stack" style={{ gap: 0 }}>
+                {rules.map((r) => (
+                  <div key={r.id} className="field-row rule-row" style={{ opacity: r.enabled ? 1 : .5 }}>
+                    <Toggle checked={r.enabled} onChange={() => store.toggleRule(r.id)} disabled={r.builtin && r.type === 'MATCH'} />
+                    <div className="field-label">
+                      {/* 类型徽标 + 值 + 「内置」：三者必须同一行，绝不换行 */}
+                      <div className="t mono rule-title" title={r.value || undefined}>
+                        <span className="badge badge-gray" style={{ fontSize: 10 }}>{r.type}</span>
+                        <span className="rule-value">{r.value || '—'}</span>
+                        {r.builtin && <span className="badge badge-blue" style={{ fontSize: 10 }}>{t('builtin')}</span>}
+                      </div>
                     </div>
+                    <span className={`badge ${r.policy === 'WARP' ? 'badge-blue' : r.policy === 'DIRECT' ? 'badge-green' : 'badge-red'}`}>{r.policy}</span>
+                    {!r.builtin && <button className="btn btn-danger btn-sm" onClick={() => store.removeRule(r.id)}><Trash2 size={13} /></button>}
                   </div>
-                  <span className={`badge ${r.policy === 'WARP' ? 'badge-blue' : r.policy === 'DIRECT' ? 'badge-green' : 'badge-red'}`}>{r.policy}</span>
-                  {!r.builtin && <button className="btn btn-danger btn-sm" onClick={() => store.removeRule(r.id)}><Trash2 size={13} /></button>}
-                </div>
-              ))}
-              {!custom.length && <div className="muted" style={{ fontSize: 12, padding: '14px 0' }}>{t('noRules')}</div>}
+                ))}
+                {!custom.length && <div className="muted" style={{ fontSize: 12, padding: '14px 0' }}>{t('noRules')}</div>}
+              </div>
             </div>
           </Card>
 
