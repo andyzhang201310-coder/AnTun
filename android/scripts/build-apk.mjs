@@ -8,7 +8,7 @@
  * 被 IO 钩子打断，而且错误信息会被吞掉。
  */
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { prepareAssets } from './prepare-assets.mjs'
@@ -71,15 +71,57 @@ mkdirSync(archiveDir, { recursive: true })
 
 if (existsSync(outDir)) {
   console.log(`\n产物（${variant}，versionName ${versionName}）：`)
+  // AGP 8 移除了 VariantOutput.outputFileName，没法在 Gradle 层改产物名，
+  // 所以这里打包完就把 app-<abi>-<variant>.apk 改名成 AnTun_<版本>_<abi>.apk，
+  // 让 outputs 目录里直接是可辨识的版本名，而不是一堆同名的 app-*.apk。
+  const renamed = new Map()
   for (const f of readdirSync(outDir).filter((n) => n.endsWith('.apk'))) {
-    const mb = statSync(join(outDir, f)).size / 1048576
-    // app-arm64-v8a-release.apk → abi = arm64-v8a
-    const abi = /^app-(.+?)-[a-z]+\.apk$/.exec(f)?.[1] ?? 'universal'
+    const src = join(outDir, f)
+    const mb = statSync(src).size / 1048576
+    // 兼容已被改名过的产物，重复执行脚本不会把名字叠成 AnTun_1.9.1_AnTun_...
+    const abi =
+      /^AnTun_.+?_(arm64-v8a|armeabi-v7a|universal)(?:_debug)?\.apk$/.exec(f)?.[1] ??
+      /^app-(.+?)-[a-z]+\.apk$/.exec(f)?.[1] ??
+      'universal'
     const suffix = variant === 'release' ? '' : `_${variant}`
-    const target = join(archiveDir, `AnTun_${versionName}_${abi}${suffix}.apk`)
-    copyFileSync(join(outDir, f), target)
-    console.log(`  ${f}  ${mb.toFixed(2)} MiB  →  dist-apk/${`AnTun_${versionName}_${abi}${suffix}.apk`}`)
+    const name = `AnTun_${versionName}_${abi}${suffix}.apk`
+    const target = join(archiveDir, name)
+
+    // 1) 先归档（历史版本只增不删）
+    if (resolve(src) !== resolve(target)) copyFileSync(src, target)
+
+    // 2) 再把 Gradle 产物改名，outputs 目录里直接带版本号
+    if (f !== name) {
+      const next = join(outDir, name)
+      try {
+        unlinkSync(next) // Windows 上 rename 到已存在的文件会失败，先清掉同名残留
+      } catch {
+        /* 不存在就忽略 */
+      }
+      renameSync(src, next)
+      renamed.set(f, name)
+    }
+    console.log(`  ${name}  ${mb.toFixed(2)} MiB`)
   }
+
+  // 3) output-metadata.json 里的 outputFile 同步改名，避免元数据指向不存在的文件
+  const metaPath = join(outDir, 'output-metadata.json')
+  if (renamed.size && existsSync(metaPath)) {
+    try {
+      const meta = JSON.parse(readFileSync(metaPath, 'utf8'))
+      let touched = false
+      for (const el of meta.elements ?? []) {
+        if (el.outputFile && renamed.has(el.outputFile)) {
+          el.outputFile = renamed.get(el.outputFile)
+          touched = true
+        }
+      }
+      if (touched) writeFileSync(metaPath, JSON.stringify(meta, null, 2) + '\n', 'utf8')
+    } catch (e) {
+      console.warn(`output-metadata.json 同步失败（不影响 APK）：${e.message}`)
+    }
+  }
+
   const kept = readdirSync(archiveDir).filter((n) => n.endsWith('.apk')).sort()
   console.log(`\ndist-apk/ 现有 ${kept.length} 个历史包（不删除）：`)
   for (const f of kept) console.log(`  ${f}`)
