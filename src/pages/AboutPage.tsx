@@ -50,29 +50,41 @@ export function AboutPage() {
   const [appProgress, setAppProgress] = useState<AppUpdateProgress | null>(null)
   const [appMsg, setAppMsg] = useState<{ ok: boolean; text: string } | null>(null)
 
-  useEffect(() => {
-    if (!canUpdate) return
-    const desk = (window as any).AnTunDesktop
-    desk.appInfo?.().then((info: AppInfo) => setAppVersion(info.version)).catch(() => {})
-    desk.appUpdateCheck?.().then((info: AppUpdateInfo) => setAppUpdate(info)).catch(() => {})
-    desk.onAppUpdateProgress?.((p: AppUpdateProgress) => setAppProgress(p))
-  }, [canUpdate])
-
-  const checkAppUpdate = async () => {
+  /**
+   * 检查更新。silent=true 用于进入页面时的自动检查：
+   * 失败不弹红字（用户没主动点，弹错误只会让人以为软件坏了），
+   * 但仍显示「检查中」状态，避免十几秒静默期看起来像按钮没生效。
+   */
+  const runCheck = async (silent: boolean) => {
     const desk = (window as any).AnTunDesktop
     if (!desk?.appUpdateCheck) return
     setAppBusy('check')
-    setAppMsg(null)
+    if (!silent) setAppMsg(null)
     try {
-      const info = await desk.appUpdateCheck()
+      const info: AppUpdateInfo = await desk.appUpdateCheck()
       setAppUpdate(info)
-      setAppMsg({ ok: true, text: info.available ? t('appUpdateAvailable', { v: info.latestVersion }) : t('appUpdateNone') })
+      if (!silent) {
+        setAppMsg({ ok: true, text: info.available ? t('appUpdateAvailable', { v: info.latestVersion }) : t('appUpdateNone') })
+      }
     } catch (e: any) {
-      setAppMsg({ ok: false, text: t('appUpdateFail', { msg: e?.message || String(e) }) })
+      if (!silent) setAppMsg({ ok: false, text: t('appUpdateFail', { msg: e?.message || String(e) }) })
     } finally {
       setAppBusy(null)
     }
   }
+
+  useEffect(() => {
+    if (!canUpdate) return
+    const desk = (window as any).AnTunDesktop
+    desk.appInfo?.().then((info: AppInfo) => setAppVersion(info.version)).catch(() => {})
+    desk.onAppUpdateProgress?.((p: AppUpdateProgress) => setAppProgress(p))
+    // 进页面自动检查一次：Rust 侧已改成 async（spawn_blocking + 直连/镜像并发），
+    // 不会再像以前那样把窗口卡成「未响应」
+    void runCheck(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canUpdate])
+
+  const checkAppUpdate = () => runCheck(false)
 
   const installAppUpdate = async () => {
     const desk = (window as any).AnTunDesktop

@@ -263,8 +263,9 @@ pub fn core_update_status(app: AppHandle) -> CoreUpdateStatus {
     CoreUpdateStatus { mihomo, psiphon }
 }
 
+/// **必须是 async**：下载内核（最长 240s）若跑在主线程，整个窗口会卡成「未响应」。
 #[tauri::command]
-pub fn core_update(
+pub async fn core_update(
     app: AppHandle,
     kind: String,
     state: State<'_, crate::core::CoreState>,
@@ -272,7 +273,12 @@ pub fn core_update(
     if crate::core::is_running(&state) {
         return Err("请先断开当前连接再更新内核".into());
     }
+    tauri::async_runtime::spawn_blocking(move || update_blocking(app, kind))
+        .await
+        .map_err(|e| format!("内核更新异常：{}", e))?
+}
 
+fn update_blocking(app: AppHandle, kind: String) -> Result<CoreUpdateResult, String> {
     let work_dir = app_dir(&app)?.join("core-update");
     std::fs::create_dir_all(&work_dir).map_err(|e| format!("create update dir: {}", e))?;
     let mut meta = read_meta(&app);

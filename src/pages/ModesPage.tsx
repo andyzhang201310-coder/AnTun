@@ -351,31 +351,34 @@ export function ModesPage() {
             title={<><Gauge size={16} />{t('subscriptionNodes')}</>}
             sub={testing ? `${t('testing')} ${progress.done}/${progress.total}` : t('selectFrontNode')}
           >
+            {/* 一行三件：测速 / 停止（测速中顶替「仅测延迟」）/ 排序。
+                说明文字单独一行 —— 塞进同一行时它按 min-width:150px 撑开，
+                手机上排序框必然被挤到下一行，看起来像「换行错位」。 */}
             <div className="node-toolbar">
               <button className="btn btn-primary btn-sm" onClick={() => runTest(true)} disabled={testing || !subNodes.length}>
                 <Zap size={14} />{testing ? `${t('testing')} ${progress.done}/${progress.total}` : t('testAll')}
               </button>
-              <button className="btn btn-ghost btn-sm" onClick={() => runTest(false)} disabled={testing || !subNodes.length}>
-                <Timer size={14} />{t('testDelayOnly')}
-              </button>
-              {testing && (
+              {testing ? (
                 <button className="btn btn-ghost btn-sm" onClick={stopTest}>
                   <Square size={12} />{t('testStop')}
                 </button>
+              ) : (
+                <button className="btn btn-ghost btn-sm" onClick={() => runTest(false)} disabled={!subNodes.length}>
+                  <Timer size={14} />{t('testDelayOnly')}
+                </button>
               )}
-              <span className="muted node-hint">{t(isAndroid ? 'nodeTestHintAndroid' : 'nodeTestHint')}</span>
               <select
-                className="select"
+                className="select node-sort"
                 value={sortKey}
                 onChange={(e) => setSortKey(e.target.value as 'default' | 'delay' | 'speed')}
                 title={t('sortBy')}
-                style={{ width: 132, flex: 'none' }}
               >
                 <option value="default">{t('sortDefault')}</option>
                 <option value="delay">{t('sortDelay')}</option>
                 <option value="speed">{t('sortSpeed')}</option>
               </select>
             </div>
+            <div className="node-hint muted">{t(isAndroid ? 'nodeTestHintAndroid' : 'nodeTestHint')}</div>
             {testing && progress.total > 0 && (
               <div className="test-progress"><i style={{ width: `${Math.round((progress.done / progress.total) * 100)}%` }} /></div>
             )}

@@ -20,12 +20,20 @@ pub struct SubNode {
     pub config: String,
 }
 
+/// 抓取订阅。**必须是 async**：非 async 命令跑在主线程上，
+/// 抓取超时（默认 15s）期间整个窗口会「未响应」。放去阻塞线程池后界面照常响应。
 #[tauri::command]
-pub fn subscription_fetch(url: String) -> Result<Vec<SubNode>, String> {
-    let text = fetch_text(&url)?;
+pub async fn subscription_fetch(url: String) -> Result<Vec<SubNode>, String> {
+    tauri::async_runtime::spawn_blocking(move || fetch_and_parse(&url))
+        .await
+        .map_err(|e| format!("订阅抓取异常：{}", e))?
+}
+
+fn fetch_and_parse(url: &str) -> Result<Vec<SubNode>, String> {
+    let text = fetch_text(url)?;
     let mut nodes = parse_subscription(&text)?;
     for node in &mut nodes {
-        node.sub_id = url.clone();
+        node.sub_id = url.to_string();
     }
     Ok(nodes)
 }

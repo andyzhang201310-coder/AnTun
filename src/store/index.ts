@@ -38,6 +38,8 @@ const DEFAULT_SETTINGS: Settings = {
   domainProxy: '',
   adBlock: true,
   autoConnect: false,
+  autoProbe: false,
+  autoProbeMin: 5,
   autoStart: false,
   rememberPage: true,
   timeoutSec: 30,

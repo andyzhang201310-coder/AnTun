@@ -88,16 +88,51 @@ fn app_dir(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|e| format!("app data dir: {}", e))
 }
 
-fn curl_text(url: &str, timeout: u64) -> Result<String, String> {
+fn curl_text(url: &str, timeout: u64, connect_timeout: u64) -> Result<String, String> {
     let timeout_arg = timeout.to_string();
+    let connect_arg = connect_timeout.to_string();
     let out = hidden_command("curl.exe")
-        .args(["-sSL", "--fail", "--connect-timeout", "10", "--retry", "1", "--max-time", timeout_arg.as_str(), url])
+        .args(["-sSL", "--fail", "--connect-timeout", connect_arg.as_str(), "--retry", "0", "--max-time", timeout_arg.as_str(), url])
         .output()
         .map_err(|e| format!("curl: {}", e))?;
     if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() { format!("curl 退出码 {}", out.status) } else { err });
     }
     String::from_utf8(out.stdout).map_err(|e| format!("decode response: {}", e))
+}
+
+/// 直连与镜像**并发**拉取，谁先成功用谁。
+///
+/// 之前是串行「直连失败 → 再试镜像」，两个 10 秒的 connect-timeout 叠起来 20 秒以上；
+/// 直连被墙时更要等到完整超时才轮到镜像，用户看到的就是「点了没反应」。
+/// 并发后总耗时收敛到单次超时，且成功即返回，不用等另一路慢请求。
+fn curl_text_any(url: &str, timeout: u64, connect_timeout: u64) -> Result<String, String> {
+    let mirror = format!("{}{}", GH_PROXY, url);
+    let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
+    for target in [url.to_string(), mirror] {
+        let tx = tx.clone();
+        // 故意用 detached 线程：先成功的一路立刻返回，另一路超时后自然结束，
+        // 不会因为 scope 退出时 join 而把快路径拖慢。
+        std::thread::spawn(move || {
+            let _ = tx.send(curl_text(&target, timeout, connect_timeout));
+        });
+    }
+    drop(tx);
+
+    let mut errors: Vec<String> = Vec::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout + 2);
+    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(Ok(text)) => return Ok(text),
+            Ok(Err(e)) => errors.push(e),
+            Err(_) => break,
+        }
+        if errors.len() >= 2 {
+            break;
+        }
+    }
+    Err(if errors.is_empty() { "清单下载超时".to_string() } else { errors.join(" | ") })
 }
 
 /// 优先 GitHub 的 releases/latest/download 直链：不经过 API，避免未认证 API 的出口 IP 限流。
@@ -118,7 +153,7 @@ fn manifest_url() -> Result<String, String> {
 fn read_manifest() -> Result<UpdateManifest, String> {
     let url = manifest_url()?;
     let text = if url.starts_with("http://") || url.starts_with("https://") {
-        curl_text(&url, 30).or_else(|_| curl_text(&format!("{}{}", GH_PROXY, url), 30))?
+        curl_text_any(&url, 12, 6)?
     } else {
         std::fs::read_to_string(&url).map_err(|e| format!("读取本地清单失败: {}", e))?
     };
@@ -147,7 +182,7 @@ fn resolve_asset_url(manifest: &UpdateManifest) -> String {
         manifest.asset.url.clone()
     } else {
         let api = format!("{}/repos/{}/releases/latest", GH_API, ANTUN_REPO);
-        if let Ok(text) = curl_text(&api, 20) {
+        if let Ok(text) = curl_text(&api, 10, 5) {
             if let Ok(release) = serde_json::from_str::<GhRelease>(&text) {
                 if let Some(asset) = release.assets.iter().find(|a| a.name == manifest.asset.name) {
                     return asset.browser_download_url.clone();
@@ -266,8 +301,18 @@ fn launch_installer(app: &AppHandle, installer: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// **必须是 async 命令**：Tauri 里非 async 的 command 跑在主线程上。
+/// 这里要发网络请求（curl），同步执行时整窗都会「未响应」——
+/// 用户点「关于」页（挂载即自动检查）或点「检查更新」时就会卡死十几秒。
+/// 改成 async + spawn_blocking 后，请求在阻塞线程池里跑，界面照常刷新。
 #[tauri::command]
-pub fn app_update_check() -> Result<AppUpdateInfo, String> {
+pub async fn app_update_check() -> Result<AppUpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(check_blocking)
+        .await
+        .map_err(|e| format!("更新检查异常：{}", e))?
+}
+
+fn check_blocking() -> Result<AppUpdateInfo, String> {
     let manifest = read_manifest()?;
     let current = env!("CARGO_PKG_VERSION").to_string();
     let newer = is_newer(&manifest.version, &current);

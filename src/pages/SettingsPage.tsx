@@ -5,7 +5,7 @@ import { useStore } from '../store'
 import { tr } from '../i18n'
 import { Card, Toggle, FieldRow, Segment, ProtocolPicker } from '../components/ui'
 import { QrScanDialog } from '../components/QrScanDialog'
-import { useEngine, waitForConnectIdle } from '../engine/useEngine'
+import { useEngine, waitForConnectIdle, runAutoProbeNow } from '../engine/useEngine'
 import { parseWarpCredential } from '../engine/credential'
 import { regionName } from '../lib/region'
 import { buildBackup, backupBytes, applyBackup, extractUrl, formatBytes, type ImportMode } from '../backup'
@@ -28,6 +28,9 @@ export function SettingsPage() {
   const [regionMsg, setRegionMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [diag, setDiag] = useState<DiagReport | null>(null)
   const [diagBusy, setDiagBusy] = useState<'dns' | 'ai' | null>(null)
+  // 自动测速选优：手动触发一次时要给出「测了几个 / 选了谁」的即时反馈
+  const [probeBusy, setProbeBusy] = useState(false)
+  const [probeMsg, setProbeMsg] = useState<string | null>(null)
   const isDesk = !!(window as any).AnTunDesktop?.isDesktop
   /**
    * Android 版没有「内置共享凭证」这回事：内核只能拿本机注册（或用户粘贴）的密钥建隧道，
@@ -374,8 +377,64 @@ export function SettingsPage() {
     if (!Number.isNaN(n) && n >= 0 && n <= 65535) store.setSetting(k, n)
   }
 
+  /** 手动跑一轮「测速 + 选最优」，用于确认功能可用（自动循环在 useEngine 里） */
+  const probeNow = async () => {
+    setProbeBusy(true)
+    setProbeMsg(null)
+    try {
+      const ok = await runAutoProbeNow()
+      const st = useStore.getState()
+      const best = st.subNodes.find((n) => n.id === st.settings.frontNodeId)
+      const delay = best ? (st.nodeStats[best.id]?.delay ?? 0) : 0
+      setProbeMsg(ok > 0 && best
+        ? t('autoProbeNowDone', { n: ok, name: best.name, d: delay })
+        : t('autoProbeNowNone'))
+    } catch (e: any) {
+      setProbeMsg(String(e?.message || e))
+    } finally {
+      setProbeBusy(false)
+    }
+  }
+
   return (
     <div className="page-wrap fade-in stack">
+      {/* 自动测速选优 */}
+      <Card title={<><Activity size={16} />{t('cardAutoProbe')}</>}>
+        <div className="card-desc" style={{ marginBottom: 12 }}>
+          {t(isAndroid ? 'autoProbeDescAndroid' : 'autoProbeDesc')}
+        </div>
+        <FieldRow title={t('autoProbe')} desc={t('autoProbeHint')} control={
+          <Toggle checked={s.autoProbe} onChange={(v) => store.setSetting('autoProbe', v)} />
+        } />
+        <FieldRow
+          title={t('autoProbeInterval')}
+          disabled={!s.autoProbe}
+          control={
+            <select
+              className="select"
+              value={String(s.autoProbeMin)}
+              disabled={!s.autoProbe}
+              onChange={(e) => store.setSetting('autoProbeMin', Number(e.target.value))}
+              style={{ width: 112, flex: 'none' }}
+            >
+              {[1, 3, 5, 10, 15, 30].map((m) => (
+                <option key={m} value={m}>{t('autoProbeEvery', { n: m })}</option>
+              ))}
+            </select>
+          }
+        />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 4 }}>
+          <button
+            className="btn btn-outline btn-sm"
+            disabled={probeBusy || store.nodeTesting || !store.subNodes.length}
+            onClick={() => void probeNow()}
+          >
+            <Activity size={14} />{probeBusy ? t('testing') : t('autoProbeNow')}
+          </button>
+          {probeMsg && <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{probeMsg}</span>}
+        </div>
+      </Card>
+
       {/* WARP 账户 */}
       <Card title={<><KeyRound size={16} />{t('cardAccount')}</>}>
         <div className="card-desc" style={{ marginBottom: 12 }}>

@@ -144,6 +144,10 @@ export interface Settings {
   /** 广告拦截：内置广告/追踪域名一律 REJECT（改完需重连才写进核心配置） */
   adBlock: boolean
   autoConnect: boolean
+  /** 自动测速选优：每隔 autoProbeMin 分钟测一轮订阅节点，自动切到延迟最低的节点 */
+  autoProbe: boolean
+  /** 自动测速间隔（分钟），默认 5 */
+  autoProbeMin: number
   autoStart: boolean
   rememberPage: boolean
   timeoutSec: number

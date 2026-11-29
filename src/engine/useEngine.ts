@@ -2,7 +2,7 @@ import { useCallback, useEffect } from 'react'
 import { useStore, useLive, flushPersist } from '../store'
 import { createAdapter } from './adapters'
 import { initDesktopBridge } from '../desktop'
-import type { EngineAdapter, ConnectOptions, ConnState, Endpoint, Settings, NodeStat } from '../types'
+import type { EngineAdapter, ConnectOptions, ConnState, Endpoint, Settings, NodeStat, SubNode } from '../types'
 import { tr } from '../i18n'
 
 // ============ 全局单例引擎 ============
@@ -449,6 +449,140 @@ function startConnsLoop() {
   connsTimer = window.setInterval(() => { void pollConnections() }, 2000)
 }
 
+/**
+ * 订阅节点延迟测试（模块级单例，供页面按钮与自动测速共用）。
+ *
+ * 走的是独立的测速核心（node_test_start / node_test_delay），
+ * 它的监听端口与 API 端口都是现分配的，和正在连接的核心互不干扰，
+ * 所以桌面端「已连接状态下测速」不会把现有隧道踢掉
+ * （安卓只有一个进程内内核，调用方需先断开）。
+ * 结果写进 nodeStats，首页下拉据此把订阅节点按延迟升序排列。
+ * 返回测通数量。
+ */
+async function probeSubNodesImpl(): Promise<number> {
+  const s = useStore.getState()
+  const desk = (window as any).AnTunDesktop
+  if (!desk?.isDesktop) {
+    s.log('WARN', 'node probe skipped: 需要桌面客户端')
+    return 0
+  }
+  if (s.nodeTesting) return 0
+  if (!s.subNodes.length) {
+    s.log('WARN', 'node probe skipped: 没有订阅节点')
+    return 0
+  }
+  s.setNodeTesting(true)
+  s.log('INFO', `probe subscription nodes: ${s.subNodes.length}`)
+  s.addHistory(`node probe: ${s.subNodes.length} nodes`)
+  try {
+    const start = await desk.nodeTestStart(s.subNodes)
+    if (start?.skipped?.length) {
+      s.mergeNodeStats(start.skipped.map((id: string) => ({
+        id, delay: -1, speed: 0, bytes: 0, error: tr('nodeCfgRejected', s.settings.lang),
+      })))
+    }
+    const delays: NodeStat[] = await desk.nodeTestDelay()
+    useStore.getState().mergeNodeStats(delays || [])
+    const ok = (delays || []).filter((d) => d.delay > 0).length
+    const total = (delays || []).length
+    s.log('INFO', `node probe ok: ${ok}/${total} reachable`)
+    s.addHistory(`node probe ok: ${ok}/${total}`)
+    return ok
+  } catch (e: any) {
+    s.log('ERROR', `node probe failed: ${e?.message || e}`)
+    s.addHistory('node probe failed', false)
+    return 0
+  } finally {
+    try { await desk.nodeTestStop() } catch { /* 核心可能已退出 */ }
+    useStore.getState().setNodeTesting(false)
+  }
+}
+
+// ============ 自动测速选优（全局单例） ============
+/**
+ * 每隔 `autoProbeMin` 分钟测一轮订阅节点，把延迟最低的设为前置节点。
+ * - 已连接：切到新节点会重连一次（否则隧道还走在旧节点上）；节点没变就不动，避免无谓断流。
+ * - 未连接：只更新首选节点，不擅自建链。
+ * - 安卓测速要独占进程内内核，已连接时先断开、测完自动连回。
+ */
+const AUTO_PROBE_TICK_MS = 20_000
+let autoProbeTimer: number | null = null
+let autoProbeBusy = false
+/** 上次自动测速时间；循环启动时置为当前时刻，保证首次运行在一个完整间隔之后 */
+let autoProbeLastAt = 0
+
+function startAutoProbeLoop() {
+  if (typeof window === 'undefined' || autoProbeTimer !== null) return
+  autoProbeLastAt = Date.now()
+  autoProbeTimer = window.setInterval(() => { void autoProbeTick(false) }, AUTO_PROBE_TICK_MS)
+}
+
+/** 在测通（delay > 0）的节点里挑延迟最低的；延迟相同则挑上次测速更快的 */
+function pickFastestNode(): SubNode | null {
+  const s = useStore.getState()
+  let best: SubNode | null = null
+  let bestDelay = Number.POSITIVE_INFINITY
+  let bestSpeed = -1
+  for (const n of s.subNodes) {
+    const st = s.nodeStats[n.id]
+    const delay = st?.delay ?? -1
+    if (delay <= 0) continue
+    const speed = st?.speed ?? 0
+    if (delay < bestDelay || (delay === bestDelay && speed > bestSpeed)) {
+      best = n
+      bestDelay = delay
+      bestSpeed = speed
+    }
+  }
+  return best
+}
+
+async function autoProbeTick(force: boolean): Promise<number> {
+  if (autoProbeBusy) return 0
+  const s = useStore.getState()
+  if (!force && !s.settings.autoProbe) return 0
+  if (s.settings.connMode !== 'subscription' || !s.subNodes.length) return 0
+  if (s.conn.connecting || s.nodeTesting) return 0
+  const mins = Math.max(1, Math.round(Number(s.settings.autoProbeMin) || 5))
+  if (!force && Date.now() - autoProbeLastAt < mins * 60_000) return 0
+
+  autoProbeBusy = true
+  autoProbeLastAt = Date.now()
+  const isAndroid = /Android/i.test(navigator.userAgent)
+  const wasConnected = s.conn.connected
+  const prevId = s.settings.frontNodeId
+  let ok = 0
+  try {
+    if (wasConnected && isAndroid) {
+      s.log('INFO', 'auto probe: 安卓测速需独占内核，先临时断开隧道')
+      await engineDisconnect()
+      resetTraffic()
+    }
+    ok = await probeSubNodesImpl()
+    const best = pickFastestNode()
+    const switched = !!best && best.id !== prevId
+    if (!best) {
+      s.log('WARN', 'auto probe: 全部节点未测通，保持当前选择')
+    } else if (switched) {
+      const delay = useStore.getState().nodeStats[best.id]?.delay ?? 0
+      useStore.getState().setSetting('frontNodeId', best.id)
+      useStore.getState().log('INFO', `auto probe: 切到最低延迟节点 ${best.name} (${delay}ms)`)
+      useStore.getState().addHistory(`auto probe -> ${best.name} ${delay}ms`)
+    }
+    // 安卓上刚才是为了测速主动断的，必须连回去；
+    // 桌面端测速用的是独立内核，只有真的换了节点才需要重连
+    if (wasConnected && (isAndroid || switched)) await engineConnect()
+  } catch (e: any) {
+    s.log('ERROR', `auto probe failed: ${e?.message || e}`)
+  } finally {
+    autoProbeBusy = false
+  }
+  return ok
+}
+
+/** 供设置页「立即测速一次」使用：忽略间隔限制，仍然遵守连接/测速互斥 */
+export const runAutoProbeNow = () => autoProbeTick(true)
+
 /** 连接引擎控制器：把适配器与全局状态桥接，页面只需调用这里的动作。 */
 export function useEngine() {
   // 平台检测 & 适配器创建
@@ -492,6 +626,7 @@ export function useEngine() {
       ensureAdapter()
       startTrafficLoop()
       startConnsLoop()
+      startAutoProbeLoop()
       // 托盘状态同步
       ;(window as any)._antunSyncTray = () => desk?.notifyStatus?.(useStore.getState().conn.connected)
     }
@@ -552,53 +687,7 @@ export function useEngine() {
     }
   }, [])
 
-  /**
-   * 订阅节点延迟测试。
-   *
-   * 走的是独立的测速核心（node_test_start / node_test_delay），
-   * 它的监听端口与 API 端口都是现分配的，和正在连接的核心互不干扰，
-   * 所以「已连接状态下点扫描」也不会把现有隧道踢掉。
-   * 结果写进 nodeStats，首页下拉据此把订阅节点按延迟升序排列。
-   * 返回测通数量。
-   */
-  const probeSubNodes = useCallback(async (): Promise<number> => {
-    const s = useStore.getState()
-    const desk = (window as any).AnTunDesktop
-    if (!desk?.isDesktop) {
-      s.log('WARN', 'node probe skipped: 需要桌面客户端')
-      return 0
-    }
-    if (s.nodeTesting) return 0
-    if (!s.subNodes.length) {
-      s.log('WARN', 'node probe skipped: 没有订阅节点')
-      return 0
-    }
-    s.setNodeTesting(true)
-    s.log('INFO', `probe subscription nodes: ${s.subNodes.length}`)
-    s.addHistory(`node probe: ${s.subNodes.length} nodes`)
-    try {
-      const start = await desk.nodeTestStart(s.subNodes)
-      if (start?.skipped?.length) {
-        s.mergeNodeStats(start.skipped.map((id: string) => ({
-          id, delay: -1, speed: 0, bytes: 0, error: tr('nodeCfgRejected', s.settings.lang),
-        })))
-      }
-      const delays: NodeStat[] = await desk.nodeTestDelay()
-      useStore.getState().mergeNodeStats(delays || [])
-      const ok = (delays || []).filter((d) => d.delay > 0).length
-      const total = (delays || []).length
-      s.log('INFO', `node probe ok: ${ok}/${total} reachable`)
-      s.addHistory(`node probe ok: ${ok}/${total}`)
-      return ok
-    } catch (e: any) {
-      s.log('ERROR', `node probe failed: ${e?.message || e}`)
-      s.addHistory('node probe failed', false)
-      return 0
-    } finally {
-      try { await desk.nodeTestStop() } catch { /* 核心可能已退出 */ }
-      useStore.getState().setNodeTesting(false)
-    }
-  }, [])
+  const probeSubNodes = useCallback(async (): Promise<number> => probeSubNodesImpl(), [])
 
   const connect = useCallback(async (optsOverride?: Partial<ConnectOptions>) => {
     resetTraffic()
