@@ -80,6 +80,8 @@ export interface CredentialInfo {
   addressV4: string
   addressV6: string
   endpoint: string
+  /** 自动注册失败的原始原因（Android 版会带；空串表示没有错误） */
+  error?: string
 }
 
 export interface CoreComponentStatus {
@@ -103,11 +105,15 @@ export interface NodeStat {
   speed: number
   bytes: number
   error: string
+  /** 速度阶段确实跑过（Android 用它区分「还没测」和「测了但为 0」） */
+  spTried?: boolean
 }
 
 export interface NodeTestStart {
   tested: number
   skipped: string[]
+  /** 速度阶段是否可用；Android 复用同一内核，起不来时只有延迟 */
+  speed?: boolean
 }
 
 export interface CoreUpdateResult {
@@ -238,6 +244,8 @@ declare global {
       probeStatus: (port: number, lite?: boolean) => Promise<CoreResult>
       probeEndpoints: (cred: WarpCredential, hosts: string[], port: number, mtu: number) => Promise<EndpointProbe[]>
       coreUpdateStatus: () => Promise<CoreUpdateStatus>
+      /** 轻提示：Android 走原生 Toast（TV 上只有这条能被看见）；桌面端无此命令，调用会 reject */
+      toast?: (text: string) => Promise<void>
       coreUpdate: (kind: 'mihomo' | 'psiphon') => Promise<CoreUpdateResult>
       appUpdateCheck: () => Promise<AppUpdateInfo>
       appUpdateInstall: () => Promise<AppUpdateInfo>
@@ -335,6 +343,7 @@ export function initDesktopBridge() {
     probeStatus: (port, lite) => invoke<CoreResult>('probe_status', { port, lite: !!lite }),
     probeEndpoints: (cred, hosts, port, mtu) => invoke<EndpointProbe[]>('endpoint_probe', { cred, hosts, port, mtu }),
     coreUpdateStatus: () => invoke<CoreUpdateStatus>('core_update_status'),
+    toast: (text) => invoke<void>('toast', { text }),
     coreUpdate: (kind) => invoke<CoreUpdateResult>('core_update', { kind }),
     appUpdateCheck: () => invoke<AppUpdateInfo>('app_update_check'),
     appUpdateInstall: () => invoke<AppUpdateInfo>('app_update_install'),

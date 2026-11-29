@@ -347,6 +347,8 @@ export const useStore = create<AppStore>()(
             speed: hasSpeed ? st.speed : (prev?.speed ?? 0),
             bytes: st.bytes || (prev?.bytes ?? 0),
             error: st.error || (hasDelay || hasSpeed ? '' : (prev?.error ?? '')),
+            // 「速度阶段跑过」要跟着走，否则失败项会被当成「还没测」一直显示 ···
+            spTried: st.spTried ?? prev?.spTried,
           }
         }
         return { nodeStats: next }

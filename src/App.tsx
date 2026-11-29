@@ -51,8 +51,10 @@ function usePlatformDetect() {
       if (/Android/i.test(ua)) platform = /TV|Android TV|SMART-TV/i.test(ua) ? 'tv' : 'android'
       else if (/Windows/i.test(ua)) platform = 'windows'
       else if (/TV|SmartTV|HbbTV/i.test(ua)) platform = 'tv'
-      // Tauri 桥接可能晚于首帧注入，未识别到就短暂重试
-      if ((window as any).AnTunDesktop?.isDesktop) platform = 'windows'
+      // Tauri 桥接可能晚于首帧注入，未识别到就短暂重试。
+      // 安卓端桥接对象同样暴露 isDesktop（语义是"原生能力可用"），
+      // 因此这里必须排除 Android UA，否则会把平台误判成 windows。
+      if ((window as any).AnTunDesktop?.isDesktop && !/Android/i.test(ua)) platform = 'windows'
       if (platform === 'web' && tries < 6) {
         tries++
         timer = window.setTimeout(boot, 250)
@@ -79,6 +81,37 @@ export default function App() {
     localStorage.setItem('antun-notice-seen', '1')
     setShowNotice(false)
   }
+
+  /**
+   * 安卓物理返回键 / 电视遥控器返回键的落点。
+   *
+   * 原生侧（MainActivity.onKeyDown）会调 window.__antunBack() 并看返回值：
+   * 返回 "true" 表示前端消费掉了，返回 false 才真的退出进程。
+   * 以前这个函数根本不存在，于是"返回"= 直接杀 App —— 在电视上按一次返回
+   * 就把隧道和界面一起关掉，是遥控器体验里最刺眼的一处。
+   *
+   * 优先级：关公告层 → 回首页 → 交还原生（退出）。
+   */
+  useEffect(() => {
+    const back = () => {
+      if (showNotice) {
+        dismissNotice()
+        return true
+      }
+      const s = useStore.getState()
+      if (s.page !== 'home') {
+        s.setPage('home')
+        return true
+      }
+      return false
+    }
+    ;(window as any).__antunBack = back
+    return () => {
+      if ((window as any).__antunBack === back) delete (window as any).__antunBack
+    }
+    // dismissNotice 只读 showNotice，依赖同步即可
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showNotice])
 
   return (
     <div className="app-shell">

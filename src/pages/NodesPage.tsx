@@ -3,7 +3,7 @@ import { Search, RefreshCw, Star, Lock, Unlock, Zap } from 'lucide-react'
 import { useStore } from '../store'
 import { useEngine } from '../engine/useEngine'
 import { tr } from '../i18n'
-import { Card, PROTOCOL_LABELS } from '../components/ui'
+import { Card, PROTOCOL_LABELS, PROTOCOLS } from '../components/ui'
 import type { Protocol } from '../types'
 
 export function NodesPage() {
@@ -41,8 +41,9 @@ export function NodesPage() {
             />
           </div>
           <div className="segment">
-            {(['all', 'wg', 'awg', 'gool', 'masque', 'masque-h2', 'masque-mm'] as const).map((p) => (
-              <button key={p} className={protoFilter === p ? 'active' : ''} onClick={() => setProtoFilter(p)}>
+            {/* 协议筛选跟协议下拉同源：Android 上内核没有 GOOL / MASQUE，筛选项也不该出现 */}
+            {(['all', ...PROTOCOLS] as const).map((p) => (
+              <button key={p} className={protoFilter === p ? 'active' : ''} onClick={() => setProtoFilter(p as any)}>
                 {p === 'all' ? t('all') : PROTOCOL_LABELS[p]}
               </button>
             ))}

@@ -74,9 +74,27 @@ src-tauri/           Tauri 桌面壳
 
 `AndroidAdapter` 会在检测到 `window.AnTunBridge` 时自动改走真机桥接，否则退回 Web 演示适配器——所以**同一套代码既能演示交互，也能在真机上做真实连接**。
 
+## 安卓 / TV 安装包
+
+Android 壳是 Kotlin + WebView 加载同一份 `dist/`，内嵌自编译的 `libclash.so`（mihomo v1.19.34），
+手机与电视盒子共用同一个包（同时声明 `LAUNCHER` 与 `LEANBACK_LAUNCHER`），**不需要单独打 TV 版**。
+
+| 架构 | 文件 | 体积 | 适用 |
+|---|---|---|---|
+| arm64-v8a | `AnTun_<版本>_arm64-v8a.apk` | 约 16.6 MiB | 绝大多数手机 / 电视盒子（Android 8.0+） |
+| armeabi-v7a | `AnTun_<版本>_armeabi-v7a.apk` | 约 17.2 MiB | 老 32 位设备 |
+
+侧载：手机直接安装 APK；电视盒子用 U 盘或 `adb install -r`。同签名 + 更高 `versionCode` 可直接覆盖安装，
+设置、订阅与 WARP 凭证都会保留（`applicationId` 相同，不要装成 `.debug` 包）。
+
+TV 端会自动：按电视面板密度铺满 1080p / 4K 屏幕、放大字号（正文 15~17px、按钮 16~18px）、
+给内容区留出 overscan 边距；遥控器方向键移动焦点、确认键激活、返回键逐级回退。
+
+从源码构建见 [docs/android-build.md](docs/android-build.md)（需要 JDK 17 + Android SDK + NDK + Go）。
+
 ## Tauri 桌面应用（已打包并验证）
 
-`src-tauri/target/release/bundle/nsis/AnTun_1.8.8_x64-setup.exe` —— 默认内置核心，安装包约 **22.8 MB**，主程序 `antun.exe` 3.3 MB。用的是系统自带的 WebView2 Runtime（Win10/11 普遍预装），不捆绑 Chromium。删除 `src-tauri/resources/` 可回到 **1.3 MB** 的按需下载版。
+`src-tauri/target/release/bundle/nsis/AnTun_1.8.9_x64-setup.exe` —— 默认内置核心，安装包约 **22.8 MB**，主程序 `antun.exe` 3.3 MB。用的是系统自带的 WebView2 Runtime（Win10/11 普遍预装），不捆绑 Chromium。删除 `src-tauri/resources/` 可回到 **1.3 MB** 的按需下载版。
 
 原生能力全部保留并实测：单实例锁（二次双击唤起已有窗口）、系统托盘左键切换/右键菜单、关闭窗口收进托盘保持隧道、托盘退出前通知前端断连还原代理、开机自启查询与设置。前端通过 `src/desktop.ts` 注入统一的 `AnTunDesktop` 桌面接口，页面代码无需区分环境；Web 环境不注入任何对象，浏览器版行为不变。
 
@@ -128,7 +146,7 @@ npm run version:major          # 重大调整：1.1.0 -> 2.0.0
 npm run version:set -- 1.3.0   # 指定版本
 ```
 
-脚本会同步更新 `package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 与 README 安装包名；侧栏左下角的版本号由构建时从 `package.json` 注入，无需手动改。当前版本：**1.8.8**。
+脚本会同步更新 `package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 与 README 安装包名；侧栏左下角的版本号由构建时从 `package.json` 注入，无需手动改。当前版本：**1.8.9**。
 
 > 构建依赖 Rust（已验证 1.95 / MSVC）与 WebView2 Runtime。国内网络需在 `~/.cargo/config.toml` 配置 rsproxy 镜像，否则 crates.io 拉取会被拦截：
 > ```toml
@@ -153,4 +171,4 @@ npm run preview   # 预览构建产物
 
 - 用 Web 技术栈一次覆盖三端：桌面（Tauri）、老安卓 WebView、TV 浏览器，界面与逻辑只有一份。
 - 能力抽象成 `EngineAdapter` 接口：演示适配器可跑通全部交互，真机适配器对接实际隧道，页面代码不需要区分平台。
-- AnTun 自身代码采用 MIT（见项目根目录 `LICENSE`）；mihomo / Psiphon 是 GPL-3.0 独立进程，随包提供 `GPL-3.0.txt`，通过"独立进程 + 本地端点"集成，不并入 AnTun 代码。
+- AnTun 自身代码采用 **GPL-3.0**（见项目根目录 `LICENSE` 与 `NOTICE`）。改用 GPL 的原因是 Android 版按 JNI 同进程加载 mihomo（`libclash.so`），这属于 GPL-3.0 的衍生作品，无法再用"独立进程"论证分离；桌面端与 Android 端共用同一份代码，故整体统一。第三方组件的许可证与来源见 `NOTICE`。

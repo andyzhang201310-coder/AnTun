@@ -5,6 +5,7 @@ import { tr } from '../i18n'
 import { Card, Segment, Toggle, FieldRow, formatRate } from '../components/ui'
 import { Flag } from '../components/Flag'
 import { codeFromNode, displayNodeName } from '../lib/region'
+import { parseSubscription } from '../engine/subscription'
 import { delayClass, speedClass } from '../lib/stat'
 import type { Subscription, SubNode, NodeStat } from '../types'
 
@@ -23,7 +24,34 @@ export function ModesPage() {
   const setSortKey = (v: 'default' | 'delay' | 'speed') => store.setSetting('subSort', v)
   const abortRef = useRef(false)
 
+  /** 订阅节点测速要临时占用内核（Android 只有一个嵌入内核，没有桌面那种独立进程） */
+  const isAndroid = /Android/i.test(navigator.userAgent)
+  const connected = useStore((st) => st.conn.connected)
+  const connecting = useStore((st) => st.conn.connecting)
+
   const desk = (window as any).AnTunDesktop
+
+  /**
+   * 拉取订阅并解析。
+   *
+   * 桌面端 Rust 一次调用就返回节点数组；Android 只原生负责「把文本抓回来」
+   * （WebView 里 fetch 会被 CORS 挡住，原生 HTTP 没有这个限制），解析交给
+   * shared 的 parseSubscription，两端产出格式完全一致。
+   */
+  const fetchNodes = async (url: string): Promise<SubNode[]> => {
+    const r = await desk.subscriptionFetch(url)
+    return typeof r === 'string' ? parseSubscription(r) : (r as SubNode[])
+  }
+  const parseNodes = async (text: string): Promise<SubNode[]> => {
+    try {
+      const r = await desk.subscriptionParse(text)
+      return typeof r === 'string' ? parseSubscription(r) : (r as SubNode[])
+    } catch (e: any) {
+      // 桥接层明确报「尚未接入」时用本地解析兜底，其它错误照常抛给用户
+      if (e?.unsupported) return parseSubscription(text)
+      throw e
+    }
+  }
 
   const importSource = async () => {
     const text = source.trim()
@@ -33,7 +61,7 @@ export function ModesPage() {
     try {
       if (!desk?.isDesktop) throw new Error(t('desktopOnly'))
       const isUrl = /^https?:\/\//i.test(text)
-      const nodes = isUrl ? await desk.subscriptionFetch(text) : await desk.subscriptionParse(text)
+      const nodes = isUrl ? await fetchNodes(text) : await parseNodes(text)
       if (!nodes?.length) throw new Error(t('subscriptionEmpty'))
       const id = newId()
       const name = isUrl ? new URL(text).hostname : t('pastedSource')
@@ -60,7 +88,7 @@ export function ModesPage() {
     setMsg(null)
     try {
       if (!desk?.isDesktop) throw new Error(t('desktopOnly'))
-      const nodes = await desk.subscriptionFetch(sub.url)
+      const nodes = await fetchNodes(sub.url)
       if (!nodes?.length) throw new Error(t('subscriptionEmpty'))
       const scoped = nodes.map((n: any) => ({ ...n, subId: sub.id }))
       store.setSubNodes([...store.subNodes.filter((n) => n.subId !== sub.id), ...scoped])
@@ -77,6 +105,9 @@ export function ModesPage() {
   useEffect(() => () => { void desk?.nodeTestStop?.().catch(() => {}) }, [desk])
 
   const stopTest = () => {
+    // 立刻回一句「正在停止」：测速内核可能要等当前这一批请求返回，
+    // 期间按钮仍显示「停止测速」，不给反馈会被当成没点上。
+    setTestMsg({ ok: true, text: t('testStopping') })
     abortRef.current = true
     void desk?.nodeTestStop?.().catch(() => {})
   }
@@ -92,41 +123,72 @@ export function ModesPage() {
       setTestMsg({ ok: false, text: t('nodeTestEmpty') })
       return
     }
+    // Android 只有一个嵌入内核，测速会临时替换它的配置 —— 已连接时这么做等于直接断线
+    if (isAndroid && (connected || connecting)) {
+      setTestMsg({ ok: false, text: t('speedTestNeedIdle') })
+      return
+    }
     abortRef.current = false
     setTesting(true)
     setTestMsg(null)
     setProgress({ done: 0, total: subNodes.length })
+    let speedReady = true
     try {
       const start = await desk.nodeTestStart(subNodes)
       if (start?.skipped?.length) {
         store.mergeNodeStats(start.skipped.map((id: string) => ({ id, delay: -1, speed: 0, bytes: 0, error: t('nodeCfgRejected') })))
       }
+      // Android 会回报 speed=false：测速内核没起来时只有延迟，不要假装在测速度
+      speedReady = start?.speed !== false
       const delays: NodeStat[] = await desk.nodeTestDelay()
       store.mergeNodeStats(delays || [])
       setProgress({ done: (delays || []).length, total: subNodes.length })
       const reachable = (delays || []).filter((d) => d.delay > 0)
       store.log('INFO', `node test delay: ${reachable.length}/${(delays || []).length} reachable`)
-      if (withSpeed && !abortRef.current) {
+      if (withSpeed && speedReady && !abortRef.current) {
         const list = (reachable.length ? reachable : delays || []).map((d) => d.id)
-        const batch = 3
+        // 与原生侧测速线程数一致：4 路并发下载，再多就互相抢带宽反而测不准
+        const batch = 4
+        let done = 0
+        // 速度阶段单独计数：否则进度条会一直停在「76/76」，看起来像卡死
+        setProgress({ done: 0, total: list.length })
         for (let i = 0; i < list.length; i += batch) {
           if (abortRef.current) break
           const part = list.slice(i, i + batch)
           const res: NodeStat[] = await desk.nodeTestSpeed(part, 6, part.length)
-          store.mergeNodeStats(res || [])
-          setProgress({ done: Math.min((delays || []).length + i + part.length, subNodes.length), total: subNodes.length })
+          // 速度阶段回的是 delay=-1：原样合并会把上一阶段测好的延迟抹成「—」，
+          // 所以这里把已有延迟补回去（只补不回退）
+          const prevStats = useStore.getState().nodeStats
+          store.mergeNodeStats((res || []).map((r) => ({
+            ...r,
+            delay: r.delay > 0 ? r.delay : (prevStats[r.id]?.delay ?? r.delay),
+          })))
+          done += part.length
+          setProgress({ done, total: list.length })
         }
       }
       if (abortRef.current) {
-        setTestMsg({ ok: true, text: t('testStop') })
+        setTestMsg({ ok: true, text: t('testStopped') })
+        store.log('INFO', 'node test aborted by user')
+      } else if (withSpeed && !speedReady) {
+        // 内核没起来就别显示「完成」，否则用户会以为速度那列空白是节点的问题
+        setTestMsg({ ok: false, text: t('speedTestUnavailable') })
+        store.addHistory(`node test: ${reachable.length}/${subNodes.length} reachable (delay only)`)
       } else {
         setTestMsg({ ok: true, text: t('nodeTestDone') })
         store.addHistory(`node test: ${reachable.length}/${subNodes.length} reachable`)
       }
     } catch (e: any) {
-      const text = e?.message || String(e)
-      setTestMsg({ ok: false, text: `${t('nodeTestFailed')}: ${text}` })
-      store.log('ERROR', `node test failed: ${text}`)
+      // 用户点了「停止测速」：内核已被杀，在途的 REST 请求 / curl 必然失败。
+      // 这不是错误，不能拿「测速失败：测速会话未启动」去吓用户。
+      if (abortRef.current) {
+        setTestMsg({ ok: true, text: t('testStopped') })
+        store.log('INFO', 'node test aborted by user')
+      } else {
+        const text = e?.message || String(e)
+        setTestMsg({ ok: false, text: `${t('nodeTestFailed')}: ${text}` })
+        store.log('ERROR', `node test failed: ${text}`)
+      }
     } finally {
       try { await desk?.nodeTestStop?.() } catch { /* ignore */ }
       setTesting(false)
@@ -280,7 +342,7 @@ export function ModesPage() {
                   <Square size={12} />{t('testStop')}
                 </button>
               )}
-              <span className="muted node-hint">{t('nodeTestHint')}</span>
+              <span className="muted node-hint">{t(isAndroid ? 'nodeTestHintAndroid' : 'nodeTestHint')}</span>
               <select
                 className="select"
                 value={sortKey}
@@ -315,6 +377,8 @@ export function ModesPage() {
               const delay = st?.delay ?? -1
               const speed = st?.speed ?? 0
               const failed = !!(st?.error && delay <= 0 && speed <= 0)
+              // 速度阶段跑过但没拿到数据：显示「—」而不是「· · ·」，否则看起来像还在测
+              const speedFailed = !!st?.spTried && speed <= 0
               const isSaved = savedByConfig.has(node.config)
               return (
                 <div key={node.id} className={`node-row t ${selected ? 'selected' : ''}`}
@@ -329,8 +393,8 @@ export function ModesPage() {
                   <span className={`cell node-stat ${delayClass(delay)}`} title={failed ? st?.error : undefined}>
                     {delay > 0 ? `${delay} ms` : (failed ? '—' : '· · ·')}
                   </span>
-                  <span className={`cell node-stat ${speedClass(speed)}`}>
-                    {speed > 0 ? formatRate(speed) : (failed ? '—' : '· · ·')}
+                  <span className={`cell node-stat ${speedClass(speed)}`} title={speedFailed ? st?.error : undefined}>
+                    {speed > 0 ? formatRate(speed) : (failed || speedFailed ? '—' : '· · ·')}
                   </span>
                   <span className="cell node-row-actions">
                     <button

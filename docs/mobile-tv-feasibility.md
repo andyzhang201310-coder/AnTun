@@ -224,3 +224,16 @@ Psiphon 官方每个 Release 都发 `Psiphon-Android-Library.zip`（v2.0.43 为 
 5. **可选层**：Psiphon 动态特性（按需下载）、分应用代理、开机自启。
 
 第 1 步就是"能不能做"的判决点：如果 v7a + 1 GB RAM 上 gVisor 栈扛不住，整个老设备策略要重定（比如老设备只给"仅代理模式 + 不抓全局"，或者干脆不支持 TUN 只做 HTTP 代理给浏览器用）。
+
+---
+
+## 9. 决策结果（2026-11-29）
+
+§7 的六问已定，实施细节见 `docs/android-build.md`：
+
+1. 最低版本 **Android 8.0（API 26）**；
+2. UI 走 **Kotlin 薄壳 + WebView 复用 `dist/`**（不是 Compose 重写，也不是 Tauri 2 Android）；
+3. 首发 **不带 Psiphon**，改按需下载；
+4. 许可证 **整体 GPL-3.0**（见根目录 `LICENSE` 与 `NOTICE`）；
+5. 仅侧载，**arm64 + v7a 两个 APK**，手机与 TV 共用一个包；
+6. TV「只代理指定应用」留到后续版本。

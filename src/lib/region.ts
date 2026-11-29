@@ -33,26 +33,65 @@ export function flagCode(code: string | undefined | null): string {
   return AVAILABLE.has(file) ? file : ''
 }
 
-/** 国旗 SVG 的站点路径，未打包时返回空串 */
+/**
+ * 国旗 SVG 的站点路径，未打包时返回空串。
+ *
+ * 返回的是**相对路径**（不带开头的 `/`）：Android 版由 WebViewAssetLoader 从
+ * `https://appassets.androidplatform.net/assets/www/index.html` 载入，
+ * 以根路径写死 `/flags/us.svg` 会被解析到域名根目录（没有被 asset loader 接管）→ 404，
+ * 界面上的国旗就全白。相对路径由浏览器按文档地址解析，桌面（Tauri）与 Android 都对。
+ */
 export function flagSrc(code: string | undefined | null): string {
   const file = flagCode(code)
-  return file ? `/flags/${file}.svg` : ''
+  return file ? `flags/${file}.svg` : ''
+}
+
+/** 国旗的绝对地址：由所属文档地址解析相对路径，避免写死站点根 */
+export function flagUrl(code: string | undefined | null): string {
+  const rel = flagSrc(code)
+  if (!rel) return ''
+  if (typeof document === 'undefined') return rel
+  try {
+    return new URL(rel, document.baseURI).href
+  } catch {
+    return rel
+  }
 }
 
 /** 展示用地区名：港澳台用「中国X」，其余保留 ISO 代码（如 US / JP） */
 export function regionName(code: string | undefined | null, lang: 'zh' | 'en' = 'zh'): string {
-  const c = (code || '').trim().toUpperCase()
-  if (!c) return ''
+  const c = countryCodeOf(code)
+  // 认不出来的原样返回：诊断里可能塞的是机房名（"Cloudflare"），不能无脑转大写
+  if (!c) return (code || '').trim()
   const cn = CN_REGIONS[c]
   if (cn) return lang === 'en' ? cn.en : cn.zh
   return c
 }
 
+/**
+ * 任意地区表述 → 2 字母代码。
+ *
+ * 上游给的字段并不统一：mihomo / ip-api 的 `countryCode` 是 "TW"，
+ * 而 WARP 探测、部分诊断接口回的是英文国名 "Taiwan"。界面只认代码，
+ * 所以在入口处统一归一化，避免同一块地区出现「中国台湾」和「TAIWAN」两种写法。
+ */
+export function countryCodeOf(raw: string | undefined | null): string {
+  const v = (raw || '').trim()
+  if (!v) return ''
+  if (/^[A-Za-z]{2}$/.test(v)) return v.toUpperCase()
+  const lower = v.toLowerCase()
+  // NAME_HINTS 已按「长词优先、港澳台在前」排好序，直接复用
+  for (const [hint, code] of NAME_HINTS) {
+    if (lower === hint || lower.includes(hint)) return code
+  }
+  return ''
+}
+
 /** 中文 / 英文国家地区名 → 代码（按机场节点命名习惯整理，长词优先匹配） */
 const NAME_HINTS: [string, string][] = [
-  ['中国台湾', 'TW'], ['台灣', 'TW'], ['台湾', 'TW'], ['台北', 'TW'], ['新北', 'TW'], ['彰化', 'TW'], ['台中', 'TW'], ['高雄', 'TW'],
-  ['中国香港', 'HK'], ['香港', 'HK'], ['深港', 'HK'], ['沪港', 'HK'], ['京港', 'HK'],
-  ['中国澳门', 'MO'], ['澳门', 'MO'], ['澳門', 'MO'],
+  ['中国台湾', 'TW'], ['台灣', 'TW'], ['台湾', 'TW'], ['台北', 'TW'], ['新北', 'TW'], ['彰化', 'TW'], ['台中', 'TW'], ['高雄', 'TW'], ['taiwan', 'TW'],
+  ['中国香港', 'HK'], ['香港', 'HK'], ['深港', 'HK'], ['沪港', 'HK'], ['京港', 'HK'], ['hong kong', 'HK'], ['hongkong', 'HK'],
+  ['中国澳门', 'MO'], ['澳门', 'MO'], ['澳門', 'MO'], ['macau', 'MO'], ['macao', 'MO'],
   ['新加坡', 'SG'], ['狮城', 'SG'], ['singapore', 'SG'],
   ['日本', 'JP'], ['东京', 'JP'], ['東京', 'JP'], ['大阪', 'JP'], ['名古屋', 'JP'], ['japan', 'JP'], ['tokyo', 'JP'], ['osaka', 'JP'],
   ['韩国', 'KR'], ['韓國', 'KR'], ['首尔', 'KR'], ['首爾', 'KR'], ['korea', 'KR'], ['seoul', 'KR'],
@@ -88,6 +127,8 @@ const NAME_HINTS: [string, string][] = [
   ['南非', 'ZA'], ['south africa', 'ZA'],
   ['新西兰', 'NZ'], ['new zealand', 'NZ'],
   ['柬埔寨', 'KH'], ['cambodia', 'KH'],
+  // 放在最后：带 "china" 的港澳台表述必须先在前面命中，不能被这条抢走
+  ['中国', 'CN'], ['china', 'CN'],
 ]
 
 /** 只在域名后缀上采信的 ccTLD（都是国家顶级域；.tv/.me/.cc/.io 这类已被通用化的不收） */

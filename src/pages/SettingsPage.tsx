@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { Cpu, Route, Rocket, Database, RotateCcw, KeyRound, Check, AlertCircle, Download, RefreshCw, Activity, ShieldCheck, Share2, QrCode, Copy, FolderOpen, FileJson, Upload, ScanLine } from 'lucide-react'
+import { Cpu, Route, Rocket, Database, RotateCcw, KeyRound, Check, AlertCircle, Download, RefreshCw, Activity, ShieldCheck, Share2, QrCode, Copy, FolderOpen, FileJson, Upload, ScanLine, Lock } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { useStore } from '../store'
 import { tr } from '../i18n'
@@ -7,6 +7,7 @@ import { Card, Toggle, FieldRow, Segment, ProtocolPicker } from '../components/u
 import { QrScanDialog } from '../components/QrScanDialog'
 import { useEngine, waitForConnectIdle } from '../engine/useEngine'
 import { parseWarpCredential } from '../engine/credential'
+import { regionName } from '../lib/region'
 import { buildBackup, backupBytes, applyBackup, extractUrl, formatBytes, type ImportMode } from '../backup'
 import type { CoreComponentStatus, CoreUpdateStatus, RegionOption, DiagReport, CredentialInfo, ShareInfo, BackupFileInfo } from '../desktop'
 
@@ -28,6 +29,11 @@ export function SettingsPage() {
   const [diag, setDiag] = useState<DiagReport | null>(null)
   const [diagBusy, setDiagBusy] = useState<'dns' | 'ai' | null>(null)
   const isDesk = !!(window as any).AnTunDesktop?.isDesktop
+  /**
+   * Android 版没有「内置共享凭证」这回事：内核只能拿本机注册（或用户粘贴）的密钥建隧道，
+   * 所以卡片说明与身份徽章都要换一套措辞，否则用户会以为失败了还能兜底。
+   */
+  const isAndroid = /Android/i.test(navigator.userAgent)
   /**
    * WARP 协议是否参与建链。订阅模式「节点出口」且未开启「经 WARP 承载」时，
    * 隧道完全由订阅节点自己的协议（如 VLESS）承担，render_config 里那条 WARP
@@ -202,8 +208,16 @@ export function SettingsPage() {
     const desk = (window as any).AnTunDesktop
     void loadCoreStatus()
     desk.psiphonRegions?.().then((list: RegionOption[]) => setRegions(list)).catch(() => setRegions([]))
-    desk.loadCredential?.().then((c: any) => setHasCred(!!c)).catch(() => setHasCred(true))
-    desk.credentialInfo?.().then(setCredInfo).catch(() => setCredInfo(null))
+    // 先读凭证（缺文件时原生会当场匿名注册一把独享身份），**再**查身份信息：
+    // 两个请求并发发出去的话，身份信息往往在注册完成前就返回，
+    // 界面会一直停在「未配置 / 内置共享」——这也是设置页那张卡看起来不对的原因。
+    desk.loadCredential?.()
+      .then((c: any) => {
+        setHasCred(!!c)
+        return desk.credentialInfo?.()
+      })
+      .then((info: CredentialInfo | null) => setCredInfo(info ?? null))
+      .catch(() => setHasCred(true))
     // 开机自启以系统实际状态为准，避免界面与注册表不一致
     desk.getAutoStart?.().then((v: boolean) => {
       if (v !== useStore.getState().settings.autoStart) store.setSetting('autoStart', v)
@@ -364,7 +378,9 @@ export function SettingsPage() {
     <div className="page-wrap fade-in stack">
       {/* WARP 账户 */}
       <Card title={<><KeyRound size={16} />{t('cardAccount')}</>}>
-        <div className="muted" style={{ fontSize: 12, lineHeight: 1.6, marginBottom: 12 }}>{t('cardAccountDesc')}</div>
+        <div className="muted" style={{ fontSize: 12, lineHeight: 1.6, marginBottom: 12 }}>
+          {t(isAndroid ? 'cardAccountDescAndroid' : 'cardAccountDesc')}
+        </div>
         <FieldRow title={t('accountStatus')} control={
           <span className={`badge ${hasCred ? 'badge-green' : 'badge-orange'}`}>
             {hasCred ? <><Check size={12} />{t('accountReady')}</> : <><AlertCircle size={12} />{t('accountMissing')}</>}
@@ -377,10 +393,19 @@ export function SettingsPage() {
             credInfo?.unique ? (
               <span className="badge badge-green"><ShieldCheck size={12} />{t('credUnique')}</span>
             ) : (
-              <span className="badge badge-orange"><AlertCircle size={12} />{t('credShared')}</span>
+              <span className="badge badge-orange">
+                <AlertCircle size={12} />{t(isAndroid ? 'credUnregistered' : 'credShared')}
+              </span>
             )
           }
         />
+        {/* 自动注册失败时把原因摆出来：只显示「未配置」用户没法判断是没网还是被墙 */}
+        {!!credInfo?.error && (
+          <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start', color: 'var(--warn)', fontSize: 11.5, lineHeight: 1.6 }}>
+            <AlertCircle size={13} style={{ flexShrink: 0, marginTop: 2 }} />
+            <span>{t('credAutoFail', { msg: credInfo.error })}</span>
+          </div>
+        )}
         <div style={{ marginTop: 10 }}>
           <textarea
             className="input"
@@ -406,7 +431,7 @@ export function SettingsPage() {
       {/* 内核更新 */}
       <Card title={<><Download size={16} />{t('cardCoreUpdate')}</>}>
         <div className="muted" style={{ fontSize: 12, lineHeight: 1.6, marginBottom: 12 }}>
-          {isDesk ? t('cardCoreUpdateDesc') : t('coreUpdateDesktopOnly')}
+          {isAndroid ? t('coreUpdateAndroid') : isDesk ? t('cardCoreUpdateDesc') : t('coreUpdateDesktopOnly')}
         </div>
         {(['mihomo', 'psiphon'] as const).map((kind) => {
           const component: CoreComponentStatus | undefined = coreStatus?.[kind]
@@ -426,7 +451,7 @@ export function SettingsPage() {
                   </span>
                   <button
                     className="btn btn-outline btn-sm"
-                    disabled={!isDesk || coreBusy !== null || store.conn.connected || store.conn.connecting}
+                    disabled={!isDesk || isAndroid || coreBusy !== null || store.conn.connected || store.conn.connecting}
                     onClick={() => updateCore(kind)}
                   >
                     <RefreshCw size={14} />{coreBusy === kind ? t('coreUpdating') : t('coreUpdateNow')}
@@ -445,10 +470,17 @@ export function SettingsPage() {
 
       {/* 捕获与端口 */}
       <Card title={<><Cpu size={16} />{t('cardCapture')}</>}>
-        <FieldRow title={t('captureMode')} control={
-          <Segment value={s.captureMode} onChange={(v) => store.setSetting('captureMode', v)}
-            options={[{ value: 'proxy', label: t('captureProxy') }, { value: 'tun', label: t('captureTun') }]} />
-        } />
+        {/* Android 只有 VpnService 一条路：系统代理模式在内核里不存在，直接不给选项 */}
+        {isAndroid ? (
+          <FieldRow title={t('captureMode')} desc={t('captureAndroidOnlyTun')} control={
+            <span className="badge badge-green"><Lock size={12} />{t('captureTun')}</span>
+          } />
+        ) : (
+          <FieldRow title={t('captureMode')} control={
+            <Segment value={s.captureMode} onChange={(v) => store.setSetting('captureMode', v)}
+              options={[{ value: 'proxy', label: t('captureProxy') }, { value: 'tun', label: t('captureTun') }]} />
+          } />
+        )}
         <FieldRow title={t('mixedPort')} control={
           <input className="input" type="number" value={s.mixedPort} onChange={(e) => num('mixedPort', e.target.value)} style={{ width: 100 }} />
         } />
@@ -614,8 +646,8 @@ export function SettingsPage() {
             </div>
             {(diag.exitIp || diag.resolverIp) && (
               <div className="muted" style={{ fontSize: 11.5, marginTop: 8, display: 'flex', gap: 16, flexWrap: 'wrap' }}>
-                {diag.exitIp && <span>{t('diagExit')}: <span className="mono">{diag.exitIp}</span> {diag.exitCountry}</span>}
-                {diag.resolverIp && <span>{t('diagResolver')}: <span className="mono">{diag.resolverIp}</span> {diag.resolverGeo}</span>}
+                {diag.exitIp && <span>{t('diagExit')}: <span className="mono">{diag.exitIp}</span> {regionName(diag.exitCountry, s.lang)}</span>}
+                {diag.resolverIp && <span>{t('diagResolver')}: <span className="mono">{diag.resolverIp}</span> {regionName(diag.resolverGeo, s.lang)}</span>}
               </div>
             )}
             {diag.items.length > 0 && (

@@ -468,13 +468,26 @@ export function useEngine() {
       else if (/TV|SmartTV|HbbTV/i.test(ua)) platform = 'tv'
       // 桌面壳环境（Tauri）：平台固定为 windows，并暴露原生能力
       const desk = (window as any).AnTunDesktop
-      if (desk?.isDesktop) platform = 'windows'
+      // Android 的 WebView 桥接提供的是**同一套 AnTunDesktop 能力面**（isDesktop 是
+      // "原生能力可用"的标志位），但平台必须保持 android/tv，否则响应式布局会走错分支
+      if (desk?.isDesktop && !/Android/i.test(ua)) platform = 'windows'
       if (platform === 'web' && tries < 6) {
         tries++
         timer = window.setTimeout(boot, 250)
         return
       }
       const s = useStore.getState()
+      // Android 内核只接了 WireGuard / AWG 两条建链路径：历史设置里若存着
+      // GOOL / MASQUE，界面已经不再列出它们，连接前必须收敛掉，否则每次连都报「不支持」
+      if (/Android/i.test(ua) && !['wg', 'awg'].includes(s.settings.proto)) {
+        s.log('WARN', `protocol ${s.settings.proto} 在 Android 版不可用，已切回 AWG`)
+        s.setSetting('proto', 'awg')
+      }
+      // Android 只有 VpnService 一条接管路径，本身就是全量 TUN：把设置拉正，
+      // 首页那个开关才不会显示成「关闭」而实际全量走隧道（也避免连接时报「需要管理员」）。
+      if (/Android/i.test(ua) && s.settings.captureMode !== 'tun') {
+        s.setSetting('captureMode', 'tun')
+      }
       s.setPlatform(platform)
       ensureAdapter()
       startTrafficLoop()

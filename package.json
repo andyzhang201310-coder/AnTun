@@ -1,8 +1,8 @@
 {
   "name": "antun",
   "private": true,
-  "version": "1.8.8",
-  "license": "MIT",
+  "version": "1.8.9",
+  "license": "GPL-3.0-only",
   "description": "AnTun — 轻量跨端 WARP 网络客户端",
   "type": "module",
   "scripts": {
@@ -15,7 +15,11 @@
     "version:patch": "node scripts/bump-version.cjs patch",
     "version:minor": "node scripts/bump-version.cjs minor",
     "version:major": "node scripts/bump-version.cjs major",
-    "version:set": "node scripts/bump-version.cjs"
+    "version:set": "node scripts/bump-version.cjs",
+    "android:assets": "node android/scripts/prepare-assets.mjs",
+    "android:apk": "node android/scripts/build-apk.mjs debug",
+    "android:apk:release": "node android/scripts/build-apk.mjs release",
+    "android:smoke": "node android/scripts/smoke-bridge.mjs"
   },
   "dependencies": {
     "jsqr": "^1.4.0",

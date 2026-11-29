@@ -63,7 +63,19 @@ export function Segment<T extends string>({ value, options, onChange }: {
   )
 }
 
-export const PROTOCOLS: Protocol[] = ['wg', 'awg', 'gool', 'masque', 'masque-h2', 'masque-mm']
+/**
+ * 当前平台真正支持的协议。
+ *
+ * Android 版内核（libclash.so）只接了 WireGuard / AWG 两条建链路径：
+ * GOOL 与 MASQUE 系列在桌面端靠独立实现，Android 侧没有对应能力。
+ * 与其在下拉里标「可用」然后连接时报错，不如直接不列出来——
+ * 这也是「安卓平台不可用的协议直接隐藏」的来源。桌面端列表保持原样。
+ */
+const ANDROID_UA = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)
+
+export const PROTOCOLS: Protocol[] = ANDROID_UA
+  ? ['wg', 'awg']
+  : ['wg', 'awg', 'gool', 'masque', 'masque-h2', 'masque-mm']
 
 export const PROTOCOL_LABELS: Record<Protocol, string> = {
   wg: 'WireGuard',
@@ -297,9 +309,11 @@ export function Stat({ label, value, sub, color, title }: {
 }) {
   return (
     <div className="card" style={{ padding: '14px 18px' }} title={title}>
-      <div className="muted" style={{ fontSize: 11, fontWeight: 700, letterSpacing: '.4px', textTransform: 'uppercase' }}>{label}</div>
-      <div className="strong mono" style={{ fontSize: 18, marginTop: 6, color: color || 'var(--text)' }}>{value}</div>
-      {sub && <div className="muted" style={{ fontSize: 11, marginTop: 3 }}>{sub}</div>}
+      {/* 字号走 CSS 变量：TV 用遥控器在沙发上看，需要通过 html.tv 整体放大，
+          inline 写死 px 会让 overlay 覆盖无效 */}
+      <div className="muted" style={{ fontSize: 'var(--stat-label-size, 11px)', fontWeight: 700, letterSpacing: '.4px', textTransform: 'uppercase' }}>{label}</div>
+      <div className="strong mono" style={{ fontSize: 'var(--stat-value-size, 18px)', marginTop: 6, color: color || 'var(--text)' }}>{value}</div>
+      {sub && <div className="muted" style={{ fontSize: 'var(--stat-sub-size, 11px)', marginTop: 3 }}>{sub}</div>}
     </div>
   )
 }

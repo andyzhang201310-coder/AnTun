@@ -340,6 +340,10 @@ a { color: inherit; text-decoration: none; }
 }
 .conn-row .conn-app { display: flex; align-items: center; gap: 7px; }
 .conn-row .conn-app span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Android 没有进程归属：少一列「应用」，把宽度让给目标域名 */
+.conn-table.no-app .conn-head, .conn-table.no-app .conn-row {
+  grid-template-columns: 2.1fr .85fr .8fr 1.1fr;
+}
 /* 应用图标：exe 里抽出来的真实图标，尺寸固定不参与压缩，透明边缘不裁切 */
 .app-icon { flex: none; width: 15px; height: 15px; object-fit: contain; border-radius: 3px; }
 
@@ -484,6 +488,8 @@ a { color: inherit; text-decoration: none; }
   /* 手机上连接明细只留「应用 / 目标 / 流量」三列 */
   .conn-head, .conn-row { grid-template-columns: 1.1fr 1.5fr 1.3fr; }
   .conn-head .hide-sm, .conn-row .hide-sm { display: none; }
+  /* 无应用列时（Android）手机上只剩「目标 / 流量」两列 */
+  .conn-table.no-app .conn-head, .conn-table.no-app .conn-row { grid-template-columns: 1.7fr 1fr; }
   /* 首页连接区在手机上改单列 */
   .page-wrap > .card:first-child { grid-template-columns: 1fr !important; }
 }
@@ -498,7 +504,44 @@ a { color: inherit; text-decoration: none; }
   .connect-ring { width: 260px; height: 260px; }
   .connect-sub { max-width: 190px; }
   .connect-ring .pwr { width: 92px; height: 92px; }
-  .node-row, .table-head, .field-label .t, .field-label .d, .btn { font-size: 15px; }
+  /* 字号挂在 .cell 上：node-row 本身没有字号，写在外层不会生效 */
+  .node-row .cell, .table-head, .field-label .t, .field-label .d, .btn { font-size: 15px; }
+}
+
+/* ============ TV 遥控器：按沙发观看距离整体放大 ============
+   1080p 电视的 WebView 视口通常 1280~1920 CSS px，命中 1600 断点与否取决于面板密度，
+   但 15px 在 3 米外仍然太小。这里用 html.tv 独立放大一档，桌面/手机完全不受影响。 */
+html.tv {
+  --stat-label-size: 14px;
+  --stat-value-size: 24px;
+  --stat-sub-size: 13px;
+  --sidebar-w: 288px;
+}
+html.tv .content-scroll { padding: 34px 52px 76px; }
+html.tv .page-wrap { max-width: 1480px; }
+html.tv header { padding: 22px 52px 18px !important; }
+html.tv .card { padding: 24px; }
+html.tv .card-title { font-size: 19px; }
+html.tv .card-title .sub { font-size: 14px; }
+html.tv .section-title { font-size: 30px; }
+html.tv .section-sub, html.tv .section-sub-inline { font-size: 15px; }
+html.tv .section-notice { font-size: 14px; line-height: 1.55; }
+html.tv .btn { font-size: 16px; padding: 12px 22px; }
+html.tv .btn-sm { font-size: 14px; padding: 9px 14px; }
+html.tv .nav-item { font-size: 17px !important; padding: 14px 16px !important; }
+html.tv .node-row .cell { font-size: 15px; }
+html.tv .table-head { font-size: 13px; }
+html.tv .field-label .t { font-size: 16px; }
+html.tv .field-label .d { font-size: 13.5px; }
+html.tv .input, html.tv .select { font-size: 15px; height: 40px; }
+html.tv .connect-sub { font-size: 13px; max-width: 210px; }
+/* 4K / 大屏电视：视口更宽时再放大一档 */
+@media (min-width: 1600px) {
+  html.tv { --stat-label-size: 16px; --stat-value-size: 27px; --stat-sub-size: 14px; }
+  html.tv .section-title { font-size: 34px; }
+  html.tv .btn { font-size: 18px; }
+  html.tv .node-row .cell { font-size: 17px; }
+  html.tv .nav-item { font-size: 18px !important; }
 }
 /* TV 遥控器/K 导航焦点 */
 @media (pointer: coarse) and (min-width: 1200px) {
@@ -832,4 +875,25 @@ a { color: inherit; text-decoration: none; }
 }
 @media (max-width: 520px) {
   .scan-card { width: 100%; }
+}
+
+/* ── TV / 键盘空间导航的焦点环 ────────────────────────────────
+   遥控器没有指针，焦点必须"自己看得见"：2px 描边在电视 3 米距离上看不清，
+   所以用 3px + 外扩 3px，再补一圈同色半透明阴影当光晕。 */
+.tv-focus {
+  outline: 3px solid var(--brand);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 7px rgba(91, 110, 245, 0.18);
+  border-radius: 10px;
+}
+/* 焦点元素自身的 outline 规则（.btn:focus-visible 等）会被上面覆盖，
+   这里再兜一层，确保任何控件在 TV 上都有同一种高亮样式 */
+html.tv :focus-visible {
+  outline: 3px solid var(--brand);
+  outline-offset: 3px;
+}
+/* TV 上不需要滚动条，留着反而和焦点环抢注意力 */
+html.tv ::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }

@@ -365,10 +365,13 @@ export class AndroidAdapter implements EngineAdapter {
 }
 
 export function createAdapter(platform: Platform, apiPort: number, mixedPort = 7890): EngineAdapter {
+  const desk = (window as any).AnTunDesktop
+  // 原生桥接（Tauri 桌面壳 / Android WebView）都实现了同一套 AnTunDesktop 接口，
+  // 优先走它：DesktopAdapter 里已经包含真实的出口校验、6 秒健康检查与 3 次容错，
+  // 比 AndroidAdapter 骨架完整。没有桥接的浏览器环境才退回后面的分支。
+  if (desk?.isDesktop) return new DesktopAdapter(mixedPort, apiPort)
   if (platform === 'android') return new AndroidAdapter()
   if (platform === 'windows' || platform === 'tv') {
-    const desk = (window as any).AnTunDesktop
-    if (desk?.isDesktop) return new DesktopAdapter(mixedPort, apiPort)
     return new CoreRestAdapter(platform, apiPort, mixedPort)
   }
   return new WebAdapter()
@@ -400,7 +403,7 @@ export class CoreRestAdapter implements EngineAdapter {
   }
   async connect(_opts: ConnectOptions): Promise<ConnState> {
     // 核心需已由外部启动；这里只做真实出口探测
-    const res = await fetch('https://ip-api.com/json/?fields=status,country,city,query', {
+    const res = await fetch('https://ip-api.com/json/?fields=status,country,countryCode,city,query', {
       headers: { 'X-AnTun-Proxy': `http://127.0.0.1:${this.mixedPort}` },
     }).catch(() => null)
     if (!res) throw new Error('本地核心不可达，请先启动核心服务')
@@ -408,7 +411,9 @@ export class CoreRestAdapter implements EngineAdapter {
     if (data.status !== 'success') throw new Error('出口探测失败')
     return {
       connected: true, connecting: false, protocol: 'awg', endpoint: null,
-      exitIp: data.query, country: data.country, colo: 'WARP', city: data.city,
+      // 统一存 2 字母代码：界面据此显示「中国台湾 / 中国香港 / 中国澳门」，
+      // 直接存英文国名（Taiwan / Hong Kong）会在同一块地区出现两种写法。
+      exitIp: data.query, country: data.countryCode || data.country, colo: 'WARP', city: data.city,
       latency: 0, up: 0, down: 0, upRate: 0, downRate: 0, startedAt: Date.now(), session: 'WARP',
     }
   }

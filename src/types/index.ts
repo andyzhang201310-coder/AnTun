@@ -58,6 +58,8 @@ export interface NodeStat {
   /** 本次实际下载字节数 */
   bytes: number
   error: string
+  /** 速度阶段确实跑过（Android 用它区分「还没测」和「测了但为 0」） */
+  spTried?: boolean
 }
 
 /** 扫描到的 WARP 端点 */

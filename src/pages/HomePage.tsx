@@ -27,6 +27,15 @@ export function HomePage() {
   const [clock, setClock] = useState(() => Date.now())
   /** 是否以管理员身份运行：只在桌面端有意义，TUN 全局模式的前提 */
   const [elevated, setElevated] = useState(true)
+  /**
+   * Psiphon 核心是否已安装。
+   * null = 查不到（桌面端走 core_update_status 会有真实值；桥接层不支持时保持 null 不拦）。
+   * false 时开关照样能点，但点了只提示「先安装」，不改设置 ——
+   * 内核侧对未内置 Psiphon 的构建会直接抛 Unsupported，改完设置连一次失败一次。
+   */
+  const [psiphonReady, setPsiphonReady] = useState<boolean | null>(null)
+  /** Psiphon 开关被拦下的原因，显示在开关下方 */
+  const [psiphonNote, setPsiphonNote] = useState('')
   const t = (k: string, v?: Record<string, string | number>) => tr(k, settings.lang, v)
 
   /**
@@ -52,6 +61,17 @@ export function HomePage() {
     const d = (window as any).AnTunDesktop
     if (!d?.isDesktop || typeof d.isElevated !== 'function') return
     void d.isElevated().then((v: boolean) => setElevated(!!v)).catch(() => { /* 查不到就按已提权处理 */ })
+  }, [])
+
+  /** 探一次 Psiphon 核心是否在包内：Android 侧永远 false（未内置），桌面侧取决于热更新目录 */
+  useEffect(() => {
+    const d = (window as any).AnTunDesktop
+    if (typeof d?.coreUpdateStatus !== 'function') return
+    let alive = true
+    void d.coreUpdateStatus()
+      .then((s: any) => { if (alive) setPsiphonReady(!!s?.psiphon?.installed) })
+      .catch(() => { if (alive) setPsiphonReady(null) })
+    return () => { alive = false }
   }, [])
 
   useEffect(() => {
@@ -143,10 +163,17 @@ export function HomePage() {
 
   const latestLatency = latencyPoints.length ? latencyPoints[latencyPoints.length - 1].ms : conn.latency
   /**
+   * Android 无法把连接归属到具体应用：
+   * 内核以 VpnService 的 fd 收包，uid/进程名要靠 /proc/net 或 shell 权限（无 root 拿不到），
+   * 所以这里不显示「应用」列，改按目标域名归并——数字与行数才不会自相矛盾。
+   */
+  const noAppInfo = /Android/i.test(navigator.userAgent)
+  const isAndroid = noAppInfo
+  /**
    * 「连接设备」的计数口径：按进程名去重（拿不到进程时退回目标域名），
    * 也就是「有几个应用正在走 VPN」。同一浏览器的十几条连接不算十几台设备。
    */
-  const appKeys = new Set(conns.map((c) => c.process || c.host).filter(Boolean))
+  const appKeys = new Set(conns.map((c) => (noAppInfo ? c.host : (c.process || c.host))).filter(Boolean))
   const appCount = appKeys.size
   const ringDeg = conn.connecting ? 220 : conn.connected ? 360 : 0
   const toggleConnect = () => {
@@ -226,8 +253,26 @@ export function HomePage() {
    * 以前这个开关是灰的，必须先点圈取消、再点开关、再点圈连接 —— 三步还容易点空。
    * 现在一次点击就完成「取消当前链路 → 等它收尾 → 按新设置重连」。
    */
+  /**
+   * 「未安装」的提示文案。
+   * Android 版的 Psiphon 是编译进 APK 的，没有「单独安装」这条路，
+   * 照抄桌面端的「请去设置页安装」等于让用户走一个死胡同，所以两种措辞分开。
+   */
+  const psiphonBlockedMsg = () => (isAndroid ? t('psiphonNotInstalledAndroid') : t('psiphonNotInstalled'))
+
   const togglePsiphon = async (v: boolean) => {
     if (switching) return
+    if (v && psiphonReady === false) {
+      // 不隐藏开关，而是点了给明确出路：用户知道要装什么，而不是以为「点了没反应」
+      const msg = psiphonBlockedMsg()
+      setPsiphonNote(msg)
+      store.log('WARN', 'psiphon 未安装，已拦截启用')
+      const d = (window as any).AnTunDesktop
+      // TV 上没有可滚动的提示区，原生 Toast 才是能被看见的那条
+      if (typeof d?.toast === 'function') void Promise.resolve(d.toast(msg)).catch(() => {})
+      return
+    }
+    setPsiphonNote('')
     store.setSetting('psiphon', v)
     store.log('INFO', `psiphon -> ${v ? 'on' : 'off'}`)
     store.addHistory(`psiphon ${v ? 'on' : 'off'}`)
@@ -261,6 +306,14 @@ export function HomePage() {
   /** 备选：多次重试仍失败时，用户可主动切到 Psiphon 出口重连 */
   const retryWithPsiphon = async () => {
     if (switching || conn.connecting) return
+    if (psiphonReady === false) {
+      const msg = psiphonBlockedMsg()
+      setPsiphonNote(msg)
+      store.log('WARN', 'psiphon 未安装，无法改用 Psiphon 出口重试')
+      const d = (window as any).AnTunDesktop
+      if (typeof d?.toast === 'function') void Promise.resolve(d.toast(msg)).catch(() => {})
+      return
+    }
     store.setSetting('psiphon', true)
     store.setLastError('')
     store.log('INFO', 'retry with psiphon')
@@ -483,15 +536,23 @@ export function HomePage() {
             <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 8 }}>{t('connectOptions')}</div>
             <Card style={{ padding: '6px 16px' }}>
               <FieldRow title={t('tunMode')}
-                desc={settings.captureMode === 'tun' && !elevated ? t('tunNeedAdmin') : t('tunModeDesc')}
+                disabled={isAndroid}
+                desc={isAndroid
+                  ? t('tunModeAndroid')
+                  : settings.captureMode === 'tun' && !elevated ? t('tunNeedAdmin') : t('tunModeDesc')}
                 control={
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    {settings.captureMode === 'tun' && !elevated && (
+                    {!isAndroid && settings.captureMode === 'tun' && !elevated && (
                       <button className="btn btn-primary btn-sm" onClick={() => void restartAsAdmin()}>
                         <ShieldAlert size={13} />{t('restartAdmin')}
                       </button>
                     )}
-                    <Toggle checked={settings.captureMode === 'tun'} onChange={(v) => store.setSetting('captureMode', v ? 'tun' : 'proxy')} />
+                    <Toggle
+                      checked={isAndroid || settings.captureMode === 'tun'}
+                      disabled={isAndroid}
+                      title={isAndroid ? t('tunModeAndroid') : undefined}
+                      onChange={(v) => store.setSetting('captureMode', v ? 'tun' : 'proxy')}
+                    />
                   </div>
                 } />
               <FieldRow title={t('rescan')} desc={t('rescanDesc')}
@@ -500,7 +561,9 @@ export function HomePage() {
               title={t('psiphon')}
               disabled={settings.connMode === 'subscription' || switching}
               desc={
-                  settings.connMode === 'subscription'
+                  psiphonReady === false
+                    ? t('psiphonDescMissing')
+                    : settings.connMode === 'subscription'
                     ? t('psiphonSubOnly')
                     : switching
                       ? t('psiphonSwitching')
@@ -519,6 +582,12 @@ export function HomePage() {
                   />
                 }
               />
+            {!!psiphonNote && (
+              <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start', color: 'var(--warn)', fontSize: 11.5, lineHeight: 1.6, padding: '4px 0 10px' }}>
+                <AlertCircle size={13} style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>{psiphonNote}</span>
+              </div>
+            )}
             </Card>
           </div>
         </div>
@@ -547,7 +616,7 @@ export function HomePage() {
           ) : '—'
         } sub={[conn.city, shortIsp(conn.isp)].filter(Boolean).join(' · ')} title={conn.isp} />
         <Stat
-          label={t('vpnDevices')}
+          label={t(noAppInfo ? 'vpnTargets' : 'vpnDevices')}
           value={conn.connected ? String(appCount) : '—'}
           sub={conn.connected ? t('connCount', { n: conns.length }) : t('vpnDevicesSub')}
           color={conn.connected ? 'var(--success)' : undefined}
@@ -570,13 +639,14 @@ export function HomePage() {
         </div>
       )}
 
-      {/* 连接明细：全宽表格，五列（应用 / 目标 / 规则 / 出口 / 流量）才放得下 */}
+      {/* 连接明细：全宽表格，五列（应用 / 目标 / 规则 / 出口 / 流量）才放得下。
+          Android 拿不到进程归属，少一列并把宽度让给「目标」 */}
       <Card title={<><MonitorSmartphone size={16} />{t('connDetail')}</>}
-        sub={conns.length ? t('connSummary', { a: appCount, c: conns.length }) : t('vpnDevicesSub')}>
+        sub={conns.length ? t(noAppInfo ? 'connSummaryTargets' : 'connSummary', { a: appCount, c: conns.length }) : t('vpnDevicesSub')}>
         {conns.length ? (
-          <div className="conn-table">
+          <div className={`conn-table ${noAppInfo ? 'no-app' : ''}`}>
             <div className="conn-head">
-              <span>{t('connApp')}</span>
+              {!noAppInfo && <span>{t('connApp')}</span>}
               <span>{t('connHost')}</span>
               <span className="hide-sm">{t('connRule')}</span>
               <span className="hide-sm">{t('connChain')}</span>
@@ -584,11 +654,13 @@ export function HomePage() {
             </div>
             <div className="conn-body">
               {conns.slice(0, 30).map((c) => (
-                <div className="conn-row" key={c.id} title={`${c.process || t('connUnknownApp')} · ${c.sourceIp || '—'}`}>
-                  <span className="cell conn-app">
-                    <AppIcon name={c.process} size={15} />
-                    <span>{c.process || t('connUnknownApp')}</span>
-                  </span>
+                <div className="conn-row" key={c.id} title={`${c.process || c.sourceIp || ''} · ${c.host}:${c.port}`}>
+                  {!noAppInfo && (
+                    <span className="cell conn-app">
+                      <AppIcon name={c.process} size={15} />
+                      <span>{c.process || t('connUnknownApp')}</span>
+                    </span>
+                  )}
                   <span className="cell mono" title={`${c.host}:${c.port}`}>{c.host}{c.port ? `:${c.port}` : ''}</span>
                   <span className="cell hide-sm muted">{c.rule || '—'}</span>
                   <span className="cell hide-sm">{c.chain || '—'}</span>

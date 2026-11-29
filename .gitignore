@@ -32,6 +32,20 @@ src-tauri/resources/server_list.dat
 /tauri-verify.png
 scripts/shot-*.png
 
+# Android 壳（android/）
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/www/
+
+# 签名材料：绝不入库（丢失后无法覆盖升级已安装的包）
+android/keystore.properties
+android/*.jks
+android/*.keystore
+android/app/src/main/jniLibs/*/libclash.so
+.tooling/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
@@ -42,3 +56,13 @@ scripts/shot-*.png
 *.njsproj
 *.sln
 *.sw?
+
+# Android 原生产物（由 android/core-go/build.mjs 生成，不入库）
+android/core-go/build/
+android/app/src/main/jniLibs/
+
+# 临时截图/验证脚本
+.tmp-shots/
+
+# 发布产物 / 自更新清单（由 scripts/generate-update-manifest.cjs 生成）
+update.json

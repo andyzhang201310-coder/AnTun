@@ -417,7 +417,9 @@ pub async fn node_test_delay(state: tauri::State<'_, NodeTestState>) -> Result<V
         let guard = state.0.lock().map_err(|e| e.to_string())?;
         match guard.as_ref() {
             Some(s) => (s.api_port, s.ids.clone()),
-            None => return Err("测速会话未启动".into()),
+            // 会话已被 node_test_stop 收走：用户点了「停止测速」。
+            // 这里回空数组而不是 Err —— 停止是正常操作，不该在界面上报「测速失败」。
+            None => return Ok(Vec::new()),
         }
     };
     // 整组延迟可能要十几秒，放阻塞线程池，避免占住 async 运行时
@@ -450,7 +452,8 @@ pub async fn node_test_speed(
         let guard = state.0.lock().map_err(|e| e.to_string())?;
         let ports = match guard.as_ref() {
             Some(s) => s.ports.clone(),
-            None => return Err("测速会话未启动".into()),
+            // 同上：会话已被停止，本批测速直接作废，不报错
+            None => return Ok(Vec::new()),
         };
         if ids.is_empty() {
             ports
