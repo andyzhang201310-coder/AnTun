@@ -135,9 +135,10 @@ export function Sidebar() {
               onClick={() => setPage(n.id)}
               ref={active ? activeNavRef : undefined}
               style={{
-                // flex: 1 0 60px → 放得下时均分铺满，放不下时按 60px 撑开并可滑动
-                flex: '1 0 60px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3,
-                padding: '4px 2px', fontSize: 10.5, fontWeight: 650,
+                // flex 1 1 0 + minWidth 0：8 项在 360~400dp 的手机上直接等分铺满（每项约 45~49dp），
+                // 不再靠横向滚动兜底——之前 1 0 60px 总宽 480dp 超出屏幕，首尾两项各露半截（「页」「关」）。
+                flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3,
+                padding: '4px 0', fontSize: 10.5, fontWeight: 650,
                 color: active ? 'var(--brand)' : 'var(--text-3)',
                 whiteSpace: 'nowrap', scrollSnapAlign: 'center',
               }}>

@@ -33,7 +33,8 @@ export function RulesPage() {
         title={<><ShieldOff size={16} />{t('adBlockTitle')}</>}
         sub={adInfo ? tr('adBlockCount', settings.lang, { n: adInfo.count }) : undefined}
       >
-        <div className="field-row">
+        {/* is-multiline：说明占了 3~4 行，开关要跟标题首行对齐，而不是浮在整段文字的垂直中间 */}
+        <div className="field-row is-multiline">
           <Toggle checked={settings.adBlock} onChange={(v) => store.setSetting('adBlock', v)} />
           <div className="field-label">
             <div className="t">{t('adBlockOn')}</div>

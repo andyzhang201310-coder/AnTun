@@ -34,8 +34,11 @@ export function Toggle({ checked, onChange, disabled, title }: {
 export function FieldRow({ title, desc, control, disabled }: {
   title: string; desc?: string; control: ReactNode; disabled?: boolean
 }) {
+  // 说明超过一行时（手机上 26 个字符基本就要折行），开关要跟标题对齐而不是浮在整段中间。
+  // 只用 CSS 判断不了「这段文字实际折了几行」，所以在这里按文案长度打个标记，样式在 index.css。
+  const multiline = !!desc && desc.length > 26
   return (
-    <div className={`field-row ${disabled ? 'is-disabled' : ''}`}>
+    <div className={`field-row ${disabled ? 'is-disabled' : ''} ${multiline ? 'is-multiline' : ''}`}>
       <div className="field-label">
         <div className="t">{title}</div>
         {desc && <div className="d">{desc}</div>}
