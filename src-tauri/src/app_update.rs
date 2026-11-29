@@ -1,0 +1,361 @@
+//! 应用整包自更新：从 GitHub Release 读取 update.json 清单，校验 SHA256 后静默覆盖安装。
+//!
+//! 与 core_update.rs 的区别：这里更新的是 AnTun 本体（NSIS 安装包），
+//! 不是 %APPDATA% 里的 mihomo/psiphon。清单随每个 Release 一起发布，
+//! 所以无需额外维护签名私钥；完整性由清单里的 sha256 保证。
+
+use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, State};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+const GH_API: &str = "https://api.github.com";
+const GH_PROXY: &str = "https://ghfast.top/";
+const ANTUN_REPO: &str = "andyzhang201310-coder/AnTun";
+const MANIFEST_NAME: &str = "update.json";
+const EVENT_PROGRESS: &str = "app-update-progress";
+
+#[derive(Deserialize)]
+struct GhRelease {
+    assets: Vec<GhAsset>,
+}
+
+#[derive(Deserialize)]
+struct GhAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct UpdateManifest {
+    version: String,
+    #[serde(default)]
+    notes: String,
+    #[serde(default)]
+    published_at: u64,
+    asset: UpdateAsset,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct UpdateAsset {
+    name: String,
+    url: String,
+    #[serde(default)]
+    sha256: String,
+    #[serde(default)]
+    size: u64,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateInfo {
+    current_version: String,
+    latest_version: String,
+    notes: String,
+    available: bool,
+    size: u64,
+    published_at: u64,
+    asset_name: String,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateProgress {
+    phase: String,
+    downloaded: u64,
+    total: u64,
+    message: String,
+}
+
+fn hidden_command(program: impl AsRef<OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    cmd
+}
+
+fn app_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map_err(|e| format!("app data dir: {}", e))
+}
+
+fn curl_text(url: &str, timeout: u64) -> Result<String, String> {
+    let timeout_arg = timeout.to_string();
+    let out = hidden_command("curl.exe")
+        .args(["-sSL", "--fail", "--connect-timeout", "10", "--retry", "1", "--max-time", timeout_arg.as_str(), url])
+        .output()
+        .map_err(|e| format!("curl: {}", e))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    String::from_utf8(out.stdout).map_err(|e| format!("decode response: {}", e))
+}
+
+/// 优先 GitHub API，失败走镜像；本机调试可用 ANTUN_UPDATE_MANIFEST 指向本地文件或 URL。
+fn manifest_url() -> Result<String, String> {
+    if let Ok(override_value) = std::env::var("ANTUN_UPDATE_MANIFEST") {
+        let value = override_value.trim().to_string();
+        if !value.is_empty() {
+            return Ok(value);
+        }
+    }
+    let api = format!("{}/repos/{}/releases/latest", GH_API, ANTUN_REPO);
+    let text = curl_text(&api, 30).or_else(|_| curl_text(&format!("{}{}", GH_PROXY, api), 30))?;
+    let release: GhRelease = serde_json::from_str(&text).map_err(|e| format!("解析 Release 失败: {}", e))?;
+    let asset = release
+        .assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(MANIFEST_NAME))
+        .ok_or("最新 Release 中未提供 update.json 更新清单")?;
+    Ok(asset.browser_download_url.clone())
+}
+
+fn read_manifest() -> Result<UpdateManifest, String> {
+    let url = manifest_url()?;
+    let text = if url.starts_with("http://") || url.starts_with("https://") {
+        curl_text(&url, 30).or_else(|_| curl_text(&format!("{}{}", GH_PROXY, url), 30))?
+    } else {
+        std::fs::read_to_string(&url).map_err(|e| format!("读取本地清单失败: {}", e))?
+    };
+    serde_json::from_str(&text).map_err(|e| format!("解析 update.json 失败: {}", e))
+}
+
+fn version_tuple(v: &str) -> [u64; 3] {
+    let trimmed = v.trim().trim_start_matches('v');
+    let mut parts = trimmed.split('.');
+    let mut out = [0u64; 3];
+    for slot in out.iter_mut() {
+        if let Some(part) = parts.next() {
+            let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+            *slot = digits.parse().unwrap_or(0);
+        }
+    }
+    out
+}
+
+fn is_newer(latest: &str, current: &str) -> bool {
+    version_tuple(latest) > version_tuple(current)
+}
+
+fn resolve_asset_url(manifest: &UpdateManifest) -> String {
+    if manifest.asset.url.starts_with("http://") || manifest.asset.url.starts_with("https://") {
+        manifest.asset.url.clone()
+    } else {
+        let api = format!("{}/repos/{}/releases/latest", GH_API, ANTUN_REPO);
+        if let Ok(text) = curl_text(&api, 20) {
+            if let Ok(release) = serde_json::from_str::<GhRelease>(&text) {
+                if let Some(asset) = release.assets.iter().find(|a| a.name == manifest.asset.name) {
+                    return asset.browser_download_url.clone();
+                }
+            }
+        }
+        format!("https://github.com/{}/releases/latest/download/{}", ANTUN_REPO, manifest.asset.name)
+    }
+}
+
+fn emit_progress(app: &AppHandle, phase: &str, downloaded: u64, total: u64, message: &str) {
+    let _ = app.emit(EVENT_PROGRESS, AppUpdateProgress {
+        phase: phase.into(),
+        downloaded,
+        total,
+        message: message.into(),
+    });
+}
+
+fn download_file(url: &str, dest: &Path, total: u64, app: &AppHandle) -> Result<(), String> {
+    let _ = std::fs::remove_file(dest);
+    let dest_arg = dest.to_string_lossy().to_string();
+    let timeout_arg = "600".to_string();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let watcher = {
+        let stop = stop.clone();
+        let app = app.clone();
+        let dest_arg = dest_arg.clone();
+        std::thread::spawn(move || {
+            for _ in 0..3000 {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let size = std::fs::metadata(&dest_arg).map(|m| m.len()).unwrap_or(0);
+                emit_progress(&app, "downloading", size, total, "正在下载安装包");
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        })
+    };
+
+    let try_download = |target: &str| -> bool {
+        hidden_command("curl.exe")
+            .args([
+                "-sSL", "--fail", "--connect-timeout", "15", "--retry", "2",
+                "--max-time", timeout_arg.as_str(), "-o", dest_arg.as_str(), target,
+            ])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+
+    let ok = try_download(url) || try_download(&format!("{}{}", GH_PROXY, url));
+    stop.store(true, Ordering::Relaxed);
+    let _ = watcher.join();
+
+    if !ok {
+        let _ = std::fs::remove_file(dest);
+        return Err("下载失败：源站与镜像均不可达".into());
+    }
+    emit_progress(app, "downloading", std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0), total, "下载完成，正在校验");
+    Ok(())
+}
+
+fn ps_quote(value: &str) -> String {
+    value.replace('\'', "''")
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let script = format!(
+        "(Get-FileHash -Algorithm SHA256 -LiteralPath '{}').Hash.ToLowerInvariant()",
+        ps_quote(&path.to_string_lossy())
+    );
+    let out = hidden_command("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|e| format!("hash: {}", e))?;
+    if !out.status.success() {
+        return Err("计算安装包哈希失败".into());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// 写一个「等主进程退出 → 静默安装 → 由 NSIS /R 自动重启」的临时脚本。
+fn launch_installer(app: &AppHandle, installer: &Path) -> Result<(), String> {
+    let pid = std::process::id();
+    let setup = ps_quote(&installer.to_string_lossy());
+    let log = app_dir(app)?.join("update.log");
+    let log = ps_quote(&log.to_string_lossy());
+    let script_path = app_dir(app)?.join("updater-helper.ps1");
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'\n\
+         $targetPid = {pid}\n\
+         $setup = '{setup}'\n\
+         $logPath = '{log}'\n\
+         try {{\n\
+           $deadline = (Get-Date).AddSeconds(20)\n\
+           while ((Get-Process -Id $targetPid -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {{ Start-Sleep -Milliseconds 200 }}\n\
+           Start-Sleep -Milliseconds 500\n\
+           $proc = Start-Process -FilePath $setup -ArgumentList '/S','/R' -PassThru -Wait\n\
+           \"update install exit=$($proc.ExitCode) at $(Get-Date -Format o)\" | Out-File -LiteralPath $logPath -Append -Encoding utf8\n\
+         }} catch {{\n\
+           \"update install error=$_\" | Out-File -LiteralPath $logPath -Append -Encoding utf8\n\
+         }} finally {{\n\
+           Remove-Item -LiteralPath $setup -Force -ErrorAction SilentlyContinue\n\
+           Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\n\
+         }}\n",
+        pid = pid, setup = setup, log = log
+    );
+    std::fs::write(&script_path, script).map_err(|e| format!("写入更新脚本失败: {}", e))?;
+    let script_arg = script_path.to_string_lossy().to_string();
+    hidden_command("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-File", &script_arg])
+        .spawn()
+        .map_err(|e| format!("启动安装程序失败: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn app_update_check() -> Result<AppUpdateInfo, String> {
+    let manifest = read_manifest()?;
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    Ok(AppUpdateInfo {
+        current_version: current.clone(),
+        latest_version: manifest.version.clone(),
+        notes: manifest.notes,
+        available: is_newer(&manifest.version, &current),
+        size: manifest.asset.size,
+        published_at: manifest.published_at,
+        asset_name: manifest.asset.name,
+    })
+}
+
+#[tauri::command]
+pub fn app_update_install(
+    app: AppHandle,
+    state: State<'_, crate::core::CoreState>,
+) -> Result<AppUpdateInfo, String> {
+    if crate::core::is_running(&state) {
+        return Err("请先断开当前连接再更新应用".into());
+    }
+
+    let manifest = read_manifest()?;
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    if !is_newer(&manifest.version, &current) {
+        return Err("当前已是最新版本".into());
+    }
+
+    let work_dir = app_dir(&app)?.join("app-update");
+    std::fs::create_dir_all(&work_dir).map_err(|e| format!("创建更新目录失败: {}", e))?;
+    let installer = work_dir.join(&manifest.asset.name);
+
+    emit_progress(&app, "downloading", 0, manifest.asset.size, "开始下载安装包");
+    download_file(&resolve_asset_url(&manifest), &installer, manifest.asset.size, &app)?;
+
+    let actual_size = std::fs::metadata(&installer).map(|m| m.len()).unwrap_or(0);
+    if manifest.asset.size > 0 && actual_size != manifest.asset.size {
+        let _ = std::fs::remove_file(&installer);
+        return Err(format!("安装包大小不符：期望 {}，实际 {}", manifest.asset.size, actual_size));
+    }
+    if !manifest.asset.sha256.is_empty() {
+        let actual_hash = sha256_file(&installer)?;
+        if !actual_hash.eq_ignore_ascii_case(&manifest.asset.sha256) {
+            let _ = std::fs::remove_file(&installer);
+            return Err(format!("安装包校验失败：SHA256 不匹配（实际 {}）", actual_hash));
+        }
+    }
+
+    emit_progress(&app, "installing", actual_size, actual_size, "正在安装，应用即将重启");
+    launch_installer(&app, &installer)?;
+
+    let info = AppUpdateInfo {
+        current_version: current,
+        latest_version: manifest.version,
+        notes: manifest.notes,
+        available: true,
+        size: actual_size,
+        published_at: manifest.published_at,
+        asset_name: manifest.asset.name,
+    };
+    app.exit(0);
+    Ok(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compares_versions() {
+        assert!(is_newer("1.8.7", "1.8.6"));
+        assert!(is_newer("1.9.0", "1.8.9"));
+        assert!(is_newer("v2.0.0", "1.9.9"));
+        assert!(!is_newer("1.8.6", "1.8.6"));
+        assert!(!is_newer("1.8.5", "1.8.6"));
+        assert!(!is_newer("1.8.6-beta.1", "1.8.6"));
+    }
+
+    #[test]
+    fn parses_manifest() {
+        let text = r#"{"version":"1.9.0","notes":"test","publishedAt":123,"asset":{"name":"AnTun_1.9.0_x64-setup.exe","url":"https://example.com/a.exe","sha256":"abc","size":42}}"#;
+        let m: UpdateManifest = serde_json::from_str(text).unwrap();
+        assert_eq!(m.version, "1.9.0");
+        assert_eq!(m.asset.size, 42);
+        assert_eq!(m.published_at, 123);
+    }
+}

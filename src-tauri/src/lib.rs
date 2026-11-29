@@ -1,4 +1,5 @@
 mod adblock;
+mod app_update;
 mod appicon;
 mod core;
 mod core_update;
@@ -145,6 +146,8 @@ pub fn run() {
             endpoint_probe::endpoint_probe,
             core_update::core_update_status,
             core_update::core_update,
+            app_update::app_update_check,
+            app_update::app_update_install,
             psiphon::psiphon_regions,
             psiphon::set_psiphon_region,
             psiphon::psiphon_status,

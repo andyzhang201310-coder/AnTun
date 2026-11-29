@@ -8,7 +8,7 @@ import { QrScanDialog } from '../components/QrScanDialog'
 import { useEngine, waitForConnectIdle } from '../engine/useEngine'
 import { parseWarpCredential } from '../engine/credential'
 import { buildBackup, backupBytes, applyBackup, extractUrl, formatBytes, type ImportMode } from '../backup'
-import type { CoreComponentStatus, CoreUpdateStatus, RegionOption, DiagReport, CredentialInfo, ShareInfo, BackupFileInfo } from '../desktop'
+import type { CoreComponentStatus, CoreUpdateStatus, RegionOption, DiagReport, CredentialInfo, ShareInfo, BackupFileInfo, AppUpdateInfo, AppUpdateProgress, AppInfo } from '../desktop'
 
 export function SettingsPage() {
   const store = useStore()
@@ -23,6 +23,11 @@ export function SettingsPage() {
   const [coreStatus, setCoreStatus] = useState<CoreUpdateStatus | null>(null)
   const [coreBusy, setCoreBusy] = useState<'mihomo' | 'psiphon' | null>(null)
   const [coreMsg, setCoreMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [appVersion, setAppVersion] = useState('')
+  const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null)
+  const [appBusy, setAppBusy] = useState<'check' | 'install' | null>(null)
+  const [appProgress, setAppProgress] = useState<AppUpdateProgress | null>(null)
+  const [appMsg, setAppMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [regions, setRegions] = useState<RegionOption[]>([])
   const [regionMsg, setRegionMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [diag, setDiag] = useState<DiagReport | null>(null)
@@ -201,6 +206,9 @@ export function SettingsPage() {
     if (!isDesk) return
     const desk = (window as any).AnTunDesktop
     void loadCoreStatus()
+    desk.appInfo?.().then((info: AppInfo) => setAppVersion(info.version)).catch(() => {})
+    desk.appUpdateCheck?.().then((info: AppUpdateInfo) => setAppUpdate(info)).catch(() => {})
+    desk.onAppUpdateProgress?.((p: AppUpdateProgress) => setAppProgress(p))
     desk.psiphonRegions?.().then((list: RegionOption[]) => setRegions(list)).catch(() => setRegions([]))
     desk.loadCredential?.().then((c: any) => setHasCred(!!c)).catch(() => setHasCred(true))
     desk.credentialInfo?.().then(setCredInfo).catch(() => setCredInfo(null))
@@ -331,6 +339,41 @@ export function SettingsPage() {
     }
   }
 
+  const checkAppUpdate = async () => {
+    const desk = (window as any).AnTunDesktop
+    if (!desk?.appUpdateCheck) return
+    setAppBusy('check')
+    setAppMsg(null)
+    try {
+      const info = await desk.appUpdateCheck()
+      setAppUpdate(info)
+      setAppMsg({ ok: true, text: info.available ? t('appUpdateAvailable', { v: info.latestVersion }) : t('appUpdateNone') })
+    } catch (e: any) {
+      setAppMsg({ ok: false, text: t('appUpdateFail', { msg: e?.message || String(e) }) })
+    } finally {
+      setAppBusy(null)
+    }
+  }
+
+  const installAppUpdate = async () => {
+    const desk = (window as any).AnTunDesktop
+    if (!desk?.appUpdateInstall) return
+    setAppBusy('install')
+    setAppMsg(null)
+    setAppProgress({ phase: 'downloading', downloaded: 0, total: appUpdate?.size || 0, message: t('appInstalling') })
+    try {
+      await desk.appUpdateInstall()
+      setAppMsg({ ok: true, text: t('appUpdateOk') })
+    } catch (e: any) {
+      setAppProgress(null)
+      const message = e?.message || String(e)
+      setAppMsg({ ok: false, text: t('appUpdateFail', { msg: message }) })
+      store.log('ERROR', `app update failed: ${message}`)
+    } finally {
+      setAppBusy(null)
+    }
+  }
+
   const updateCore = async (kind: 'mihomo' | 'psiphon') => {
     const desk = (window as any).AnTunDesktop
     if (!desk?.coreUpdate) return
@@ -401,6 +444,51 @@ export function SettingsPage() {
             )}
           </div>
         </div>
+      </Card>
+
+      {/* 应用整包自更新 */}
+      <Card title={<><Rocket size={16} />{t('cardAppUpdate')}</>}>
+        <div className="muted" style={{ fontSize: 12, lineHeight: 1.6, marginBottom: 12 }}>
+          {isDesk ? t('cardAppUpdateDesc') : t('appUpdateDesktopOnly')}
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+          <span className="badge">{t('appCurrentVersion')}: {appVersion || '—'}</span>
+          {appUpdate && (
+            <span className={`badge ${appUpdate.available ? 'badge-orange' : 'badge-green'}`}>
+              {t('appLatestVersion')}: {appUpdate.latestVersion}
+            </span>
+          )}
+          {!!appUpdate?.size && <span className="muted" style={{ fontSize: 11 }}>{formatBytes(appUpdate.size)}</span>}
+        </div>
+        {!!appUpdate?.notes && (
+          <div className="muted" style={{ fontSize: 12, lineHeight: 1.6, whiteSpace: 'pre-wrap', marginBottom: 10, maxHeight: 96, overflow: 'auto' }}>
+            {appUpdate.notes}
+          </div>
+        )}
+        {appProgress && (
+          <div className="muted" style={{ fontSize: 11, marginBottom: 8 }}>
+            {appProgress.message}
+            {appProgress.phase === 'downloading' && appProgress.total > 0
+              ? ` ${Math.round((appProgress.downloaded / appProgress.total) * 100)}%`
+              : ''}
+          </div>
+        )}
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <button className="btn btn-outline btn-sm" disabled={!isDesk || appBusy !== null}
+            onClick={checkAppUpdate}>
+            <RefreshCw size={14} />{appBusy === 'check' ? t('appChecking') : t('appCheckUpdate')}
+          </button>
+          <button className="btn btn-primary btn-sm"
+            disabled={!isDesk || appBusy !== null || !appUpdate?.available || store.conn.connected || store.conn.connecting}
+            onClick={installAppUpdate} title={t('appUpdateDisconnectFirst')}>
+            <Download size={14} />{appBusy === 'install' ? t('appInstalling') : t('appUpdateNow')}
+          </button>
+        </div>
+        {appMsg && (
+          <div style={{ fontSize: 12, marginTop: 10, color: appMsg.ok ? 'var(--success)' : 'var(--danger)' }}>
+            {appMsg.text}
+          </div>
+        )}
       </Card>
 
       {/* 内核更新 */}

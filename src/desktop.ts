@@ -118,6 +118,25 @@ export interface CoreUpdateResult {
   needsRestart: boolean
 }
 
+/** 应用整包自更新：GitHub Release 上的 update.json 清单 */
+export interface AppUpdateInfo {
+  currentVersion: string
+  latestVersion: string
+  notes: string
+  available: boolean
+  /** 安装包字节数，0 表示清单未提供 */
+  size: number
+  publishedAt: number
+  assetName: string
+}
+
+export interface AppUpdateProgress {
+  phase: 'downloading' | 'installing'
+  downloaded: number
+  total: number
+  message: string
+}
+
 export interface RegionOption {
   code: string
   nameZh: string
@@ -220,6 +239,9 @@ declare global {
       probeEndpoints: (cred: WarpCredential, hosts: string[], port: number, mtu: number) => Promise<EndpointProbe[]>
       coreUpdateStatus: () => Promise<CoreUpdateStatus>
       coreUpdate: (kind: 'mihomo' | 'psiphon') => Promise<CoreUpdateResult>
+      appUpdateCheck: () => Promise<AppUpdateInfo>
+      appUpdateInstall: () => Promise<AppUpdateInfo>
+      onAppUpdateProgress: (cb: (p: AppUpdateProgress) => void) => void
       psiphonRegions: () => Promise<RegionOption[]>
       setPsiphonRegion: (code: string) => Promise<void>
       netDiagnose: (port: number, kind: 'dns' | 'ai') => Promise<DiagReport>
@@ -259,6 +281,10 @@ export function initDesktopBridge() {
   // 统一转成 window 事件，前端各处沿用同一个监听入口
   void listen('antun-credential', (e) => {
     window.dispatchEvent(new CustomEvent('antun-credential', { detail: e.payload }))
+  })
+
+  void listen('app-update-progress', (e) => {
+    window.dispatchEvent(new CustomEvent('antun-update-progress', { detail: e.payload }))
   })
 
   window.AnTunDesktop = {
@@ -310,6 +336,11 @@ export function initDesktopBridge() {
     probeEndpoints: (cred, hosts, port, mtu) => invoke<EndpointProbe[]>('endpoint_probe', { cred, hosts, port, mtu }),
     coreUpdateStatus: () => invoke<CoreUpdateStatus>('core_update_status'),
     coreUpdate: (kind) => invoke<CoreUpdateResult>('core_update', { kind }),
+    appUpdateCheck: () => invoke<AppUpdateInfo>('app_update_check'),
+    appUpdateInstall: () => invoke<AppUpdateInfo>('app_update_install'),
+    onAppUpdateProgress: (cb) => {
+      window.addEventListener('antun-update-progress', (e) => cb((e as CustomEvent<AppUpdateProgress>).detail))
+    },
     psiphonRegions: () => invoke<RegionOption[]>('psiphon_regions'),
     setPsiphonRegion: (code) => invoke<void>('set_psiphon_region', { region: code }),
     netDiagnose: (port, kind) => invoke<DiagReport>('net_diagnose', { port, kind }),

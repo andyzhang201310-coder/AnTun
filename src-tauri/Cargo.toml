@@ -1,6 +1,6 @@
 [package]
 name = "antun"
-version = "1.8.6"
+version = "1.8.7"
 description = "AnTun - lightweight cross-platform WARP client"
 authors = ["AnTun"]
 edition = "2021"
