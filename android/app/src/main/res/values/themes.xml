@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 不做 Material/AppCompat 主题：薄壳不需要任何 UI 组件依赖，省体积也省启动时间 -->
+    <style name="Theme.AnTun" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/surface</item>
+        <item name="android:statusBarColor">@color/surface</item>
+        <item name="android:navigationBarColor">@color/surface</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <!-- 首帧就绪前不要白闪，背景色由 WebView 自己接管 -->
+        <item name="android:windowDisablePreview">false</item>
+    </style>
+</resources>

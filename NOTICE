@@ -1,0 +1,38 @@
+AnTun
+Copyright (C) 2026 AnTun contributors
+
+本程序是自由软件：你可以依据自由软件基金会发布的 GNU 通用公共许可证
+（第 3 版或你选择的任何更新版本）条款重新分发和/或修改它。
+
+本程序按"原样"分发，不提供任何担保，甚至不包含适销性或特定用途适用性的
+默示担保。详见 GNU 通用公共许可证。
+
+许可证全文见根目录 LICENSE。
+
+---------------------------------------------------------------------------
+第三方组件
+---------------------------------------------------------------------------
+
+1) mihomo（Clash.Meta）
+   许可证：GPL-3.0
+   来源：https://github.com/MetaCubeX/mihomo
+   用法：
+     - Windows / TV：以独立进程（mihomo.exe）运行，通过本地端点通信；
+     - Android：编译为 libclash.so，经 JNI 在应用进程内加载。
+   对应源码可从上述仓库按其发布标签获取。
+
+2) psiphon-tunnel-core
+   许可证：GPL-3.0
+   来源：https://github.com/Psiphon-Labs/psiphon-tunnel-core
+   用法：
+     - Windows：独立进程（psiphon.exe）；
+     - Android：首发版本不内置，按需下载官方 ca.psiphon.aar。
+
+3) flag-icons
+   许可证：MIT
+   来源：https://github.com/lipis/flag-icons
+   用法：public/flags/*.svg 国家/地区旗帜图标，许可证原文见
+        public/flags/LICENSE.txt。
+
+4) 前端运行时依赖（React、zustand、recharts、lucide-react、qrcode.react、
+   jsqr 等）各自遵循其原许可证，见 package-lock.json 与各包内 LICENSE。

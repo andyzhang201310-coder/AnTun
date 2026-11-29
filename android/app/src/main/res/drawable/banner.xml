@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    TV launcher banner（320×180 会被系统拉伸到该比例）。
+    先用纯 XML 组一个"深色底 + 居中图标"的占位版，等正式视觉稿再换成 320×180 PNG。
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#0B0F14" />
+        </shape>
+    </item>
+    <item
+        android:drawable="@drawable/ic_launcher"
+        android:gravity="center"
+        android:height="120dp"
+        android:width="120dp" />
+</layer-list>

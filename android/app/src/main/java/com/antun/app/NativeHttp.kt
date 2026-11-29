@@ -1,0 +1,72 @@
+package com.antun.app
+
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * 原生 HTTP 抓取。
+ *
+ * 为什么订阅不能让 WebView 里的 fetch 去做：订阅站几乎不给 CORS 头，
+ * WebView 的 origin 是 appassets.androidplatform.net，跨域读 body 直接被拦。
+ * 原生请求没有同源策略，这也是桌面端走 Rust/curl 的原因。
+ */
+object NativeHttp {
+
+    private const val UA = "AnTun/1.0 (+subscription)"
+    /** 部分机场按 UA 区分返回 Clash YAML 还是 base64 链接，兜底再问一次 */
+    private const val UA_CLASH = "clash.meta/v1.19.0"
+
+    fun getText(url: String, timeoutMs: Int = 30000): String {
+        val lower = url.lowercase()
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            throw IllegalArgumentException("订阅地址需以 http:// 或 https:// 开头")
+        }
+        val body = request(url, UA, timeoutMs)
+        // HTML 落地页 / 空响应通常意味着站点按 UA 分流，用 Clash UA 再要一次
+        val looksHtml = body.trimStart().startsWith("<")
+        if (body.isBlank() || looksHtml) {
+            val retry = runCatching { request(url, UA_CLASH, timeoutMs) }.getOrNull()
+            if (!retry.isNullOrBlank() && !retry.trimStart().startsWith("<")) return retry
+            if (looksHtml) throw IOException("订阅地址返回的是网页而不是订阅内容")
+        }
+        return body
+    }
+
+    private fun request(url: String, ua: String, timeoutMs: Int, redirects: Int = 3): String {
+        var current = url
+        var hops = 0
+        while (true) {
+            val conn = URL(current).openConnection() as HttpURLConnection
+            conn.connectTimeout = 12000
+            conn.readTimeout = timeoutMs
+            conn.instanceFollowRedirects = false
+            conn.setRequestProperty("User-Agent", ua)
+            // 自己解压会把 gzip 当二进制塞进字符串，直接要求明文
+            conn.setRequestProperty("Accept-Encoding", "identity")
+            conn.setRequestProperty("Accept", "*/*")
+            try {
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val location = conn.getHeaderField("Location")
+                    conn.disconnect()
+                    if (location.isNullOrEmpty() || hops >= redirects) {
+                        throw IOException("订阅跳转失败（HTTP $code）")
+                    }
+                    current = URL(URL(current), location).toString()
+                    hops++
+                    continue
+                }
+                if (code !in 200..299) {
+                    val err = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull()
+                    conn.disconnect()
+                    throw IOException("订阅下载失败：HTTP $code${if (err.isNullOrBlank()) "" else " · ${err.take(120)}"}")
+                }
+                return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } finally {
+                // disconnect 已调用的路径上重复调用是无害的
+                runCatching { conn.disconnect() }
+            }
+        }
+    }
+}

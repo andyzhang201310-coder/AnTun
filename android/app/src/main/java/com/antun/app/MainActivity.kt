@@ -1,0 +1,180 @@
+package com.antun.app
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.UiModeManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.webkit.WebViewAssetLoader
+
+/**
+ * 唯一的前台界面：一个 WebView 承载桌面端打包出来的 dist/ 产物。
+ *
+ * 为什么用 WebViewAssetLoader 而不是 file://
+ *  - file:// 的 origin 是 null，localStorage / fetch / CORS 行为都不可靠；
+ *  - asset loader 用一个虚拟 https 域名（appassets.androidplatform.net）提供资源，
+ *    origin 稳定，前端代码零改动即可跑。
+ */
+class MainActivity : Activity() {
+
+    private lateinit var web: WebView
+    private lateinit var bridge: AnTunBridge
+    private lateinit var assetLoader: WebViewAssetLoader
+
+    private val isNight get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+        Configuration.UI_MODE_NIGHT_YES
+
+    /**
+     * 是否电视端。
+     *
+     * 三条判据都要看：真 TV 盒子报 UI_MODE_TYPE_TELEVISION；一部分盒子只声明 Leanback
+     * 而不改 uiMode；还有些廉价盒子两者都没有，只带 FEATURE_TELEVISION。
+     * 判成 TV 唯一的作用是给 UA 打标记，让前端打开遥控器焦点环（错了也不会崩）。
+     */
+    private val isTv: Boolean by lazy {
+        val ui = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        ui?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+            packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+            packageManager.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+
+        val root = ViewGroup.LayoutParams.MATCH_PARENT
+        web = WebView(this)
+        val bg = if (isNight) Color.parseColor("#0B0F14") else Color.parseColor("#F7F8FA")
+        web.setBackgroundColor(bg)
+
+        web.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            // 前端资源全部走 asset loader，禁掉本地文件访问缩小攻击面
+            allowFileAccess = false
+            allowContentAccess = false
+            mediaPlaybackRequiresUserGesture = false
+            // 固定 100% 文字缩放：系统字号放大不该把三档响应式布局顶乱
+            textZoom = 100
+            setSupportZoom(false)
+            builtInZoomControls = false
+            loadWithOverviewMode = false
+            useWideViewPort = true
+            cacheMode = WebSettings.LOAD_DEFAULT
+            // TV 端给 UA 加标记：前端据此启用遥控器焦点环与首屏自动聚焦（src/lib/tvnav.ts）
+            // 先取出来再拼：apply 里直接写 userAgentString 会和 StringBuilder 的作用域叠在一起，读起来像自引用
+            val baseUa = userAgentString
+            userAgentString = buildString {
+                append(baseUa)
+                append(" AnTun/").append(BuildConfig.VERSION_NAME)
+                if (isTv) append(" AnTunTV")
+            }
+        }
+
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest,
+            ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
+
+            /** 站外链接（GitHub 等）交给系统浏览器，别把 WebView 变成囚笼 */
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val url = request.url
+                if (url.host == ASSET_HOST) return false
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, url)) }
+                return true
+            }
+        }
+
+        bridge = AnTunBridge(this, web)
+        web.addJavascriptInterface(bridge, "AnTunNative")
+
+        setContentView(web, ViewGroup.LayoutParams(root, root))
+        web.loadUrl("https://$ASSET_HOST/assets/www/index.html")
+
+        // TV 上没有触摸，焦点必须落在 WebView 上，否则 D-pad 事件没人接
+        web.isFocusable = true
+        web.isFocusableInTouchMode = true
+        web.requestFocus()
+
+        // Android 13+ 通知要显式授权，否则隧道的前台服务通知在抽屉里看不到
+        // （服务本身照跑，但用户失去了"隧道还在"的唯一视觉凭据，TV 上尤其难判断）
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF) }
+        }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            // 优先让前端处理（关弹层），前端没路由时才退出
+            web.evaluateJavascript("window.__antunBack && window.__antunBack()") { result ->
+                if (result != "true") finish()
+            }
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        web.onResume()
+        web.resumeTimers()
+    }
+
+    /** VPN 授权弹窗的回执：交给 CoreController 唤醒正在等待的连接请求 */
+    @Deprecated("VpnService.prepare 只提供 startActivityForResult 这一条路径")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == CoreController.VPN_REQUEST_CODE) {
+            CoreController.onPermissionResult(resultCode == RESULT_OK)
+            return
+        }
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    override fun onPause() {
+        web.onPause()
+        web.pauseTimers()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        bridge.shutdown()
+        (web.parent as? ViewGroup)?.removeView(web)
+        web.destroy()
+        super.onDestroy()
+    }
+
+    /** 供桥接层回到主线程执行（授权弹窗、Activity 结束等必须走这里） */
+    fun runOnUi(block: () -> Unit) = runOnUiThread(block)
+
+    fun openExternal(url: String) {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+    }
+
+    companion object {
+        const val ASSET_HOST = "appassets.androidplatform.net"
+        const val REQ_NOTIF = 1002
+    }
+}

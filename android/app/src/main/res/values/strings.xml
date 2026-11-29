@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AnTun</string>
+
+    <!-- 常驻通知：隧道在前台服务里跑，这条通知是「后台不被回收」的凭据 -->
+    <string name="notifChannel">隧道状态</string>
+    <string name="notifChannelDesc">显示当前连接状态与出口；断开连接后通知自动消失</string>
+    <string name="notifConnecting">正在建立隧道…</string>
+    <string name="notifConnected">隧道已连接</string>
+    <string name="notifStop">断开</string>
+</resources>
