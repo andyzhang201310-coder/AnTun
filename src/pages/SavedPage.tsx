@@ -284,59 +284,65 @@ export function SavedPage() {
           <div className="saved-empty"><div style={{ fontSize: 12.5 }}>{t('savedNoMatch')}</div></div>
         ) : (
           <>
-            <div className="saved-head">
-              <button
-                className={`saved-check ${allSelected ? 'on' : ''}`}
-                title={t('savedSelectAll')}
-                onClick={() => setSel(allSelected ? [] : list.map((n) => n.id))}
-              >
-                {allSelected && <Check size={10} />}
-              </button>
-              <span className="cell muted">节点</span>
-              <span className="cell muted">协议</span>
-              <span className="cell muted">地址</span>
-              <span className="cell muted">延迟</span>
-              <span className="cell muted">速度</span>
-              <span />
-            </div>
-            <div className="saved-body">
-              {list.map((n) => {
-                const on = sel.includes(n.id)
-                const busy = testing
-                return (
-                  <div key={n.id} className={`saved-row ${on ? 'selected' : ''}`}>
-                    <button className={`saved-check ${on ? 'on' : ''}`} onClick={() => toggle(n.id)}>
-                      {on && <Check size={10} />}
-                    </button>
-                    <span className="cell mono strong with-flag" title={n.name}>
-                      <Flag code={codeFromNode(n.name, n.server)} lang={settings.lang} size={14} />
-                      <span>{displayNodeName(n.name)}</span>
-                    </span>
-                    <span className="cell muted">{n.nodeType.toUpperCase()}</span>
-                    <span className="cell mono muted" title={`${n.server}:${n.port}`}>{n.server}:{n.port}</span>
-                    <span className={`cell mono node-stat ${delayClass(n.delay || 0)}`}>
-                      {n.delay && n.delay > 0 ? `${n.delay} ms` : '—'}
-                    </span>
-                    <span className={`cell mono node-stat ${speedClass(n.speed || 0)}`}>
-                      {n.speed && n.speed > 0 ? formatRate(n.speed) : '—'}
-                    </span>
-                    <span className="saved-actions">
-                      <button className="icon-btn" title={t('savedTestDelay')} disabled={busy} onClick={() => void runTest([n.id], false)}>
-                        <Timer size={14} />
-                      </button>
-                      <button className="icon-btn" title={t('savedTestSpeed')} disabled={busy} onClick={() => void runTest([n.id], true)}>
-                        <Gauge size={14} />
-                      </button>
-                      <button className="icon-btn" title={t('savedUse')} onClick={() => void useNode(n)}>
-                        <ArrowRight size={14} />
-                      </button>
-                      <button className="icon-btn danger" title={t('savedDeleteOne')} onClick={() => removeOne(n)}>
-                        <Trash2 size={14} />
-                      </button>
-                    </span>
-                  </div>
-                )
-              })}
+            {/* 手机上七列放不进 362dp：整表改成横向滚动，列宽按内容撑开，
+                避免「协议/地址」被压成竖排两行、节点名只剩「优…」 */}
+            <div className="hscroll">
+              <div className="saved-table">
+                <div className="saved-head">
+                  <button
+                    className={`saved-check ${allSelected ? 'on' : ''}`}
+                    title={t('savedSelectAll')}
+                    onClick={() => setSel(allSelected ? [] : list.map((n) => n.id))}
+                  >
+                    {allSelected && <Check size={10} />}
+                  </button>
+                  <span className="cell muted">节点</span>
+                  <span className="cell muted">协议</span>
+                  <span className="cell muted">地址</span>
+                  <span className="cell muted">延迟</span>
+                  <span className="cell muted">速度</span>
+                  <span />
+                </div>
+                <div className="saved-body">
+                  {list.map((n) => {
+                    const on = sel.includes(n.id)
+                    const busy = testing
+                    return (
+                      <div key={n.id} className={`saved-row ${on ? 'selected' : ''}`}>
+                        <button className={`saved-check ${on ? 'on' : ''}`} onClick={() => toggle(n.id)}>
+                          {on && <Check size={10} />}
+                        </button>
+                        <span className="cell mono strong with-flag" title={n.name}>
+                          <Flag code={codeFromNode(n.name, n.server)} lang={settings.lang} size={14} />
+                          <span>{displayNodeName(n.name)}</span>
+                        </span>
+                        <span className="cell muted">{n.nodeType.toUpperCase()}</span>
+                        <span className="cell mono muted" title={`${n.server}:${n.port}`}>{n.server}:{n.port}</span>
+                        <span className={`cell mono node-stat ${delayClass(n.delay || 0)}`}>
+                          {n.delay && n.delay > 0 ? `${n.delay} ms` : '—'}
+                        </span>
+                        <span className={`cell mono node-stat ${speedClass(n.speed || 0)}`}>
+                          {n.speed && n.speed > 0 ? formatRate(n.speed) : '—'}
+                        </span>
+                        <span className="saved-actions">
+                          <button className="icon-btn" title={t('savedTestDelay')} disabled={busy} onClick={() => void runTest([n.id], false)}>
+                            <Timer size={14} />
+                          </button>
+                          <button className="icon-btn" title={t('savedTestSpeed')} disabled={busy} onClick={() => void runTest([n.id], true)}>
+                            <Gauge size={14} />
+                          </button>
+                          <button className="icon-btn" title={t('savedUse')} onClick={() => void useNode(n)}>
+                            <ArrowRight size={14} />
+                          </button>
+                          <button className="icon-btn danger" title={t('savedDeleteOne')} onClick={() => removeOne(n)}>
+                            <Trash2 size={14} />
+                          </button>
+                        </span>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
             </div>
           </>
         )}

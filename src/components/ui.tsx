@@ -219,6 +219,8 @@ export interface FlagOption {
   globe?: boolean
   /** 右侧小字，例如延迟 */
   hint?: string
+  /** 右侧小字的语义色（延迟/速度档位）：stat-good / stat-mid / stat-bad / stat-idle */
+  hintClass?: string
   disabled?: boolean
 }
 
@@ -279,7 +281,7 @@ export function FlagSelect({ groups, value, onChange, disabled, empty, lang = 'z
           ? <Flag code={current.flag} globe={current.globe !== false} lang={lang} size={17} eager />
           : null}
         <span className="flag-value">{current?.label ?? placeholder ?? empty ?? '—'}</span>
-        {current?.hint && <span className="flag-trigger-hint mono">{current.hint}</span>}
+        {current?.hint && <span className={`flag-trigger-hint mono ${current.hintClass || ''}`}>{current.hint}</span>}
         <ChevronDown size={16} className={`proto-chevron ${open ? 'open' : ''}`} />
       </button>
       {open && !disabled && (
@@ -300,7 +302,7 @@ export function FlagSelect({ groups, value, onChange, disabled, empty, lang = 'z
                 >
                   <Flag code={o.flag} globe={o.globe !== false} lang={lang} size={15} eager />
                   <span className="flag-option-label">{o.label}</span>
-                  {o.hint && <span className="flag-option-hint mono">{o.hint}</span>}
+                  {o.hint && <span className={`flag-option-hint mono ${o.hintClass || ''}`}>{o.hint}</span>}
                 </button>
               ))}
             </div>

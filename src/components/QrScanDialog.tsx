@@ -71,6 +71,47 @@ export function QrScanDialog({ onClose, onResult }: {
     if (res?.data) hit(res.data)
   }, [hit])
 
+  /**
+   * 打开摄像头，**优先后置**。
+   *
+   * Android WebView 在约束里不写 facingMode 时会取枚举到的第一个摄像头，
+   * 而不少机型第一个是前置 —— 扫码要对着别人的屏幕，前置根本对不上焦。
+   * Chromium 里带 exact 的约束在不支持的机型上会直接抛 OverconstrainedError，
+   * 所以按 exact → ideal → 字符串 → 按设备名挑后置 → 无约束 逐级降级。
+   */
+  const openCamera = useCallback(async (): Promise<MediaStream> => {
+    const md = navigator.mediaDevices
+    if (!md?.getUserMedia) throw new Error('getUserMedia unavailable')
+    const base = { width: { ideal: 1280 }, height: { ideal: 720 } }
+    const tries: MediaStreamConstraints[] = [
+      { video: { ...base, facingMode: { exact: 'environment' } }, audio: false },
+      { video: { ...base, facingMode: { ideal: 'environment' } }, audio: false },
+      { video: { ...base, facingMode: 'environment' }, audio: false },
+    ]
+    let lastErr: any
+    for (const c of tries) {
+      try {
+        return await md.getUserMedia(c)
+      } catch (e: any) {
+        lastErr = e
+        // 用户拒绝授权时换约束只会再弹一次，没有意义，直接抛给上层
+        if (e?.name === 'NotAllowedError' || e?.name === 'SecurityError') throw e
+      }
+    }
+    try {
+      const cams = (await md.enumerateDevices()).filter((d) => d.kind === 'videoinput')
+      const rear = cams.find((d) => /back|rear|environment|后置/i.test(d.label))
+      if (rear?.deviceId) {
+        return await md.getUserMedia({ video: { ...base, deviceId: { exact: rear.deviceId } }, audio: false })
+      }
+    } catch { /* 枚举不到就走最后的无约束分支 */ }
+    try {
+      return await md.getUserMedia({ video: base, audio: false })
+    } catch (e) {
+      throw lastErr ?? e
+    }
+  }, [])
+
   const start = useCallback(async () => {
     stop()
     doneRef.current = false
@@ -78,10 +119,7 @@ export function QrScanDialog({ onClose, onResult }: {
     setDenied(false)
     setStarting(true)
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false,
-      })
+      const stream = await openCamera()
       streamRef.current = stream
       const v = videoRef.current
       if (!v) { stream.getTracks().forEach((x) => x.stop()); return }
@@ -99,7 +137,7 @@ export function QrScanDialog({ onClose, onResult }: {
       else if (name === 'NotFoundError' || name === 'OverconstrainedError') setErr(t('scanNoCamera'))
       else setErr(t('scanCameraFail', { msg: e?.message || String(e) }))
     }
-  }, [stop, tick, t])
+  }, [openCamera, stop, tick, t])
 
   /** 图片（截图 / 拍照）识别 */
   const decodeBlob = useCallback(async (blob: Blob, label: string) => {

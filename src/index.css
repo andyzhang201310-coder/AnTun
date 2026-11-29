@@ -606,11 +606,63 @@ html.tv .badge { font-size: 16px; padding: 4px 11px; }
 .icon-btn.starred { color: var(--brand); border-color: var(--brand); background: var(--brand-soft); }
 .node-stat { font-variant-numeric: tabular-nums; }
 .stat-good { color: var(--success); }
-.stat-mid { color: #d97706; }
+/* 中间档跟着主题走：浅色 #f0a020 / 深色 #f5b342 都能看清，
+   写死 #d97706 在深色底上对比度只有 3:1 左右 */
+.stat-mid { color: var(--warn); }
 .stat-bad { color: var(--danger); }
 .stat-idle { color: var(--text-3); }
+/* 下拉里的延迟沿用档位色。.flag-*-hint 自己也声明了 color，
+   同类选择器按顺序覆盖，这里显式列出双类名，避免以后顺序变动又变灰 */
+.flag-trigger-hint.stat-good, .flag-option-hint.stat-good { color: var(--success); }
+.flag-trigger-hint.stat-mid, .flag-option-hint.stat-mid { color: var(--warn); }
+.flag-trigger-hint.stat-bad, .flag-option-hint.stat-bad { color: var(--danger); }
+.flag-trigger-hint.stat-idle, .flag-option-hint.stat-idle { color: var(--text-3); }
+
+/* 横向滚动容器：窄屏放不下整表时由外层滚动，列宽按内容撑开、绝不折行。
+   与规则页 .rule-scroll 同一套滚动条样式，滚动条贴在表格底部。 */
+.hscroll {
+  overflow-x: auto; overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  margin: 0 -4px;
+  padding: 0 4px 2px;
+}
+.hscroll::-webkit-scrollbar { height: 6px; }
+.hscroll::-webkit-scrollbar-track { background: transparent; }
+.hscroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
+/* 桌面端宽度够用，min-width 为 0 时完全不滚动；手机端在媒体查询里抬到固定宽度 */
+.sub-table, .saved-table { min-width: 0; }
+
+/* 订阅列表行：只剩「名称 + 刷新 + 删除」。
+   名称可伸缩并省略，两个按钮固定尺寸 —— 之前是五列网格，
+   手机上地址被挤成 5 行竖排、名称和节点数各自截断。 */
+.sub-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; transition: background .2s; }
+.sub-row:hover { background: var(--surface-2); }
+.sub-row + .sub-row { margin-top: 2px; }
+.sub-name {
+  flex: 1 1 auto; min-width: 0; font-size: 12.5px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.sub-row .icon-btn { width: 30px; height: 30px; border-radius: 9px; }
+.sub-row .icon-btn.danger { color: var(--danger); }
+.sub-row .icon-btn.danger:hover { border-color: var(--danger); }
+
+/* 导入订阅时的「显示名称」：图标/标签固定、输入框铺满 */
+.sub-name-field { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.sub-name-field > span { flex: none; font-size: 12px; }
+.sub-name-field .input { flex: 1 1 auto; min-width: 0; font-size: 12.5px; }
 @media (max-width: 860px) {
-  .node-row.t, .table-head.t { grid-template-columns: 1.2fr .62fr .8fr 120px; }
+  /* 订阅节点表：只留「名称 / 延迟 / 速度 / 操作」四列，但名称列给到 220px，
+     整表 560px 起 —— 超出的部分由 .hscroll 横向滑动，而不是把名称压成「优…」 */
+  .sub-table { min-width: 560px; }
+  .node-row.t, .table-head.t { grid-template-columns: minmax(220px, 1fr) 66px 92px 108px; }
+  .node-row.t .cell:last-child { gap: 4px; }
+  .node-row.t .cell:last-child .icon-btn { width: 24px; height: 24px; }
+  /* 收藏页七列（勾选/名称/协议/地址/延迟/速度/操作）按内容定宽，
+     整表 780px：勾选框与四个操作按钮都不会被压扁，表头也不会竖排成「协 / 议」 */
+  .saved-table { min-width: 780px; }
+  .saved-head, .saved-row { grid-template-columns: 18px 260px 46px 130px 58px 78px 116px; gap: 8px; }
 }
 
 /* ============ 收藏节点页 ============ */

@@ -9,6 +9,7 @@ import type { FlagOption } from '../components/ui'
 import { Flag } from '../components/Flag'
 import { AppIcon } from '../components/AppIcon'
 import { regionName, codeFromNode, displayNodeName } from '../lib/region'
+import { delayClass } from '../lib/stat'
 
 export function HomePage() {
   const store = useStore()
@@ -144,6 +145,7 @@ export function HomePage() {
       label: displayNodeName(n.name),
       flag: codeFromNode(n.name, n.server),
       hint: nodeStats[n.id]?.delay > 0 ? `${nodeStats[n.id].delay}ms` : '',
+      hintClass: delayClass(nodeStats[n.id]?.delay ?? -1),
     }))
   if (subNode && !testedNodes.some((n) => n.id === subNode.id)) {
     subOptions.unshift({
@@ -151,6 +153,7 @@ export function HomePage() {
       label: displayNodeName(subNode.name),
       flag: codeFromNode(subNode.name, subNode.server),
       hint: `${subStat && subStat.delay > 0 ? `${subStat.delay}ms · ` : ''}${t('navSaved')}`,
+      hintClass: delayClass(subStat?.delay ?? -1),
     })
   }
   if (!subOptions.length) {
@@ -442,6 +445,7 @@ export function HomePage() {
                       label: `${e.host}:${e.port}`,
                       globe: false,
                       hint: e.latency > 0 ? `${e.latency}ms` : t('probeUntested'),
+                      hintClass: delayClass(e.latency),
                     })),
                   ],
                 },

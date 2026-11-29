@@ -14,6 +14,8 @@ export function ModesPage() {
   const { settings: s, subscriptions, subNodes, savedNodes, nodeStats } = store
   const t = (k: string, v?: Record<string, string | number>) => tr(k, s.lang, v)
   const [source, setSource] = useState('')
+  /** 订阅显示名：导入时可改，留空则按域名/「手动导入」自动取 */
+  const [subName, setSubName] = useState('')
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [testing, setTesting] = useState(false)
@@ -64,7 +66,8 @@ export function ModesPage() {
       const nodes = isUrl ? await fetchNodes(text) : await parseNodes(text)
       if (!nodes?.length) throw new Error(t('subscriptionEmpty'))
       const id = newId()
-      const name = isUrl ? new URL(text).hostname : t('pastedSource')
+      const fallback = isUrl ? new URL(text).hostname : t('pastedSource')
+      const name = subName.trim() || fallback
       const sub: Subscription = { id, name, url: text, updatedAt: Date.now() }
       const scoped = nodes.map((n: any) => ({ ...n, subId: id }))
       store.addSubscription(sub)
@@ -75,6 +78,7 @@ export function ModesPage() {
       store.addHistory(`subscription ${name}: ${scoped.length} nodes`)
       setMsg({ ok: true, text: t('subscriptionImported', { n: scoped.length }) })
       setSource('')
+      setSubName('')
     } catch (e: any) {
       setMsg({ ok: false, text: `${t('subscriptionFailed')}: ${e.message}` })
       store.log('ERROR', `subscription import failed: ${e.message}`)
@@ -214,8 +218,6 @@ export function ModesPage() {
     return map[t2.toLowerCase()] || t2.toUpperCase()
   }
 
-  const countFor = (id: string) => subNodes.filter((n) => n.subId === id).length
-
   /**
    * 「config → 收藏 id」索引：收藏以 config 去重（同一节点名/地址可能重复），
    * 所以判断是否已收藏不能按节点 id。
@@ -274,6 +276,17 @@ export function ModesPage() {
               rows={3}
               style={{ width: '100%', fontFamily: 'monospace', fontSize: 11, resize: 'vertical' }}
             />
+            {/* 名称放在导入前：导入后列表里只剩名字，默认取域名往往一长串看不清 */}
+            <div className="sub-name-field">
+              <span className="muted">{t('subName')}</span>
+              <input
+                className="input"
+                value={subName}
+                maxLength={40}
+                placeholder={t('subNamePlaceholder')}
+                onChange={(e) => setSubName(e.target.value)}
+              />
+            </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 10 }}>
               <button className="btn btn-primary" onClick={importSource} disabled={!source.trim() || busy}>
                 <Link2 size={14} />{busy ? t('scanning') : t('subscriptionImport')}
@@ -308,18 +321,26 @@ export function ModesPage() {
 
           <Card title={<><RefreshCw size={16} />{t('subscriptionList')}</>} sub={t('totalNodes', { n: subNodes.length })}>
             {subscriptions.length ? subscriptions.map((sub) => (
-              <div key={sub.id} className="node-row" style={{ cursor: 'default' }}>
-                <span className="cell mono strong" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{sub.name}</span>
-                <span className="cell muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{sub.url}</span>
-                <span className="cell">{countFor(sub.id)} {t('nodes')}</span>
-                <span className="cell" style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
-                  <button className="btn btn-ghost btn-sm" onClick={() => refresh(sub)} disabled={busy} title={t('refreshSub')}>
-                    <RefreshCw size={14} className={busy ? 'spin' : ''} />
-                  </button>
-                  <button className="btn btn-ghost btn-sm" onClick={() => store.removeSubscription(sub.id)} title={t('deleteSub')}>
-                    <Trash2 size={14} />
-                  </button>
-                </span>
+              /* 只留「名称 + 刷新 + 删除」：地址和节点数在手机上会把一行挤成五段竖排，
+                 名称才是用户用来认订阅的那一项，其余信息归到卡片副标题里 */
+              <div key={sub.id} className="sub-row">
+                <span className="sub-name mono strong" title={sub.name}>{sub.name}</span>
+                <button
+                  className="icon-btn" onClick={() => void refresh(sub)} disabled={busy}
+                  title={t('refreshSub')} aria-label={t('refreshSub')}
+                >
+                  <RefreshCw size={14} className={busy ? 'spin' : ''} />
+                </button>
+                <button
+                  className="icon-btn danger" title={t('deleteSub')} aria-label={t('deleteSub')}
+                  onClick={() => {
+                    if (!window.confirm(t('deleteSubConfirm', { name: sub.name }))) return
+                    store.removeSubscription(sub.id)
+                    store.log('INFO', `subscription removed: ${sub.name}`)
+                  }}
+                >
+                  <Trash2 size={14} />
+                </button>
               </div>
             )) : (
               <div className="muted" style={{ padding: 24, textAlign: 'center', fontSize: 12 }}>{t('noSubscription')}</div>
@@ -363,58 +384,62 @@ export function ModesPage() {
                 {testMsg.ok ? <Check size={13} /> : <AlertCircle size={13} />}{testMsg.text}
               </div>
             )}
-            <div className="table-head t">
-              <span>{t('nodes')}</span>
-              <span className="hide-sm">{t('nodeType')}</span>
-              <span className="hide-sm">{t('nodeAddress')}</span>
-              <span>{t('nodeDelay')}</span>
-              <span>{t('nodeSpeed')}</span>
-              <span style={{ textAlign: 'right' }}>{t('nodeAction')}</span>
-            </div>
-            {nodeList.length ? nodeList.map((node) => {
-              const selected = s.frontNodeId === node.id
-              const st = nodeStats[node.id]
-              const delay = st?.delay ?? -1
-              const speed = st?.speed ?? 0
-              const failed = !!(st?.error && delay <= 0 && speed <= 0)
-              // 速度阶段跑过但没拿到数据：显示「—」而不是「· · ·」，否则看起来像还在测
-              const speedFailed = !!st?.spTried && speed <= 0
-              const isSaved = savedByConfig.has(node.config)
-              return (
-                <div key={node.id} className={`node-row t ${selected ? 'selected' : ''}`}
-                  onClick={() => { store.setSetting('frontNodeId', node.id); store.setSetting('connMode', 'subscription') }} tabIndex={0}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { store.setSetting('frontNodeId', node.id); store.setSetting('connMode', 'subscription') } }}>
-                  <span className="cell mono strong with-flag" title={node.name}>
-                    <Flag code={codeFromNode(node.name, node.server)} lang={s.lang} size={14} />
-                    <span>{displayNodeName(node.name)}</span>
-                  </span>
-                  <span className="cell hide-sm">{shortType(node.nodeType)}</span>
-                  <span className="cell mono hide-sm" title={`${node.server}:${node.port}`}>{node.server}:{node.port}</span>
-                  <span className={`cell node-stat ${delayClass(delay)}`} title={failed ? st?.error : undefined}>
-                    {delay > 0 ? `${delay} ms` : (failed ? '—' : '· · ·')}
-                  </span>
-                  <span className={`cell node-stat ${speedClass(speed)}`} title={speedFailed ? st?.error : undefined}>
-                    {speed > 0 ? formatRate(speed) : (failed || speedFailed ? '—' : '· · ·')}
-                  </span>
-                  <span className="cell node-row-actions">
-                    <button
-                      className={`icon-btn ${isSaved ? 'starred' : ''}`}
-                      title={isSaved ? t('savedInList') : t('savedAddOne')}
-                      aria-label={isSaved ? t('savedInList') : t('savedAddOne')}
-                      onClick={(ev) => { ev.stopPropagation(); toggleSaved(node) }}
-                      onKeyDown={(ev) => ev.stopPropagation()}
-                    >
-                      <Star size={14} fill={isSaved ? 'var(--brand)' : 'none'} />
-                    </button>
-                    <span style={{ color: selected ? 'var(--success)' : 'var(--text-3)' }}>
-                      {selected ? <><Check size={14} /> {t('frontSelected')}</> : t('select')}
-                    </span>
-                  </span>
+            <div className="hscroll">
+              <div className="sub-table">
+                <div className="table-head t">
+                  <span>{t('nodes')}</span>
+                  <span className="hide-sm">{t('nodeType')}</span>
+                  <span className="hide-sm">{t('nodeAddress')}</span>
+                  <span>{t('nodeDelay')}</span>
+                  <span>{t('nodeSpeed')}</span>
+                  <span style={{ textAlign: 'right' }}>{t('nodeAction')}</span>
                 </div>
-              )
-            }) : (
-              <div className="muted" style={{ padding: 24, textAlign: 'center', fontSize: 12 }}>{t('noSubscription')}</div>
-            )}
+                {nodeList.length ? nodeList.map((node) => {
+                  const selected = s.frontNodeId === node.id
+                  const st = nodeStats[node.id]
+                  const delay = st?.delay ?? -1
+                  const speed = st?.speed ?? 0
+                  const failed = !!(st?.error && delay <= 0 && speed <= 0)
+                  // 速度阶段跑过但没拿到数据：显示「—」而不是「· · ·」，否则看起来像还在测
+                  const speedFailed = !!st?.spTried && speed <= 0
+                  const isSaved = savedByConfig.has(node.config)
+                  return (
+                    <div key={node.id} className={`node-row t ${selected ? 'selected' : ''}`}
+                      onClick={() => { store.setSetting('frontNodeId', node.id); store.setSetting('connMode', 'subscription') }} tabIndex={0}
+                      onKeyDown={(e) => { if (e.key === 'Enter') { store.setSetting('frontNodeId', node.id); store.setSetting('connMode', 'subscription') } }}>
+                      <span className="cell mono strong with-flag" title={node.name}>
+                        <Flag code={codeFromNode(node.name, node.server)} lang={s.lang} size={14} />
+                        <span>{displayNodeName(node.name)}</span>
+                      </span>
+                      <span className="cell hide-sm">{shortType(node.nodeType)}</span>
+                      <span className="cell mono hide-sm" title={`${node.server}:${node.port}`}>{node.server}:{node.port}</span>
+                      <span className={`cell node-stat ${delayClass(delay)}`} title={failed ? st?.error : undefined}>
+                        {delay > 0 ? `${delay} ms` : (failed ? '—' : '· · ·')}
+                      </span>
+                      <span className={`cell node-stat ${speedClass(speed)}`} title={speedFailed ? st?.error : undefined}>
+                        {speed > 0 ? formatRate(speed) : (failed || speedFailed ? '—' : '· · ·')}
+                      </span>
+                      <span className="cell node-row-actions">
+                        <button
+                          className={`icon-btn ${isSaved ? 'starred' : ''}`}
+                          title={isSaved ? t('savedInList') : t('savedAddOne')}
+                          aria-label={isSaved ? t('savedInList') : t('savedAddOne')}
+                          onClick={(ev) => { ev.stopPropagation(); toggleSaved(node) }}
+                          onKeyDown={(ev) => ev.stopPropagation()}
+                        >
+                          <Star size={14} fill={isSaved ? 'var(--brand)' : 'none'} />
+                        </button>
+                        <span style={{ color: selected ? 'var(--success)' : 'var(--text-3)' }}>
+                          {selected ? <><Check size={14} /> {t('frontSelected')}</> : t('select')}
+                        </span>
+                      </span>
+                    </div>
+                  )
+                }) : (
+                  <div className="muted" style={{ padding: 24, textAlign: 'center', fontSize: 12 }}>{t('noSubscription')}</div>
+                )}
+              </div>
+            </div>
           </Card>
         </>
       )}
