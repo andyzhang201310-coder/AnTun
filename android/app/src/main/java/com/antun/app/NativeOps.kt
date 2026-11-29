@@ -52,6 +52,21 @@ object NativeOps {
             null
         }
 
+        /**
+         * 跳到本应用的系统设置页。
+         * 摄像头被「拒绝且不再询问」后，getUserMedia 永远失败，只能在系统设置里手动开，
+         * 所以扫码弹层需要一个能直接跳过去的入口，而不是让用户自己去翻三层菜单。
+         */
+        "openAppSettings" -> {
+            activity.runOnUi {
+                val intent = android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                    .setData(android.net.Uri.fromParts("package", activity.packageName, null))
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { activity.startActivity(intent) }
+            }
+            null
+        }
+
         // Android 只有 VpnService 一条路，不存在"以管理员运行"的语义
         "isElevated" -> true
         "relaunchElevated" -> null
@@ -241,9 +256,13 @@ object NativeOps {
         "syncShareStart", "syncShareStop", "syncShareStatus", "syncFetchUrl" ->
             throw BridgeUnsupported(pending(method))
 
-        // ── 语义不同：Android 不热更新整包 ──────────────────────
-        "coreUpdate", "appUpdateCheck", "appUpdateInstall" ->
-            throw BridgeUnsupported("Android 版不支持核心/整包热更新，请安装新版 APK")
+        // 内核随包分发，不存在「单独热更新核心」这条路径；整包更新走下面的 AppUpdate
+        "coreUpdate" ->
+            throw BridgeUnsupported("Android 版内核随安装包分发，请直接更新整包")
+
+        // ── 应用内更新（按 ABI 下 APK + 系统安装器）──────────────
+        "appUpdateCheck" -> AppUpdate.check(activity)
+        "appUpdateInstall" -> AppUpdate.install(activity)
 
         "revealPath" -> throw BridgeUnsupported("Android 版请通过「分享」导出备份文件")
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import jsQR from 'jsqr'
-import { Camera, ImagePlus, Loader, RefreshCw, X, AlertCircle } from 'lucide-react'
+import { Camera, ImagePlus, Loader, RefreshCw, X, AlertCircle, Settings } from 'lucide-react'
 import { tr } from '../i18n'
 import { useStore } from '../store'
 
@@ -29,6 +29,8 @@ export function QrScanDialog({ onClose, onResult }: {
   const [err, setErr] = useState('')
   const [starting, setStarting] = useState(true)
   const [imgName, setImgName] = useState('')
+  /** 权限被拒：Android 上必须能一键跳到系统应用设置，否则用户被卡死在弹层里 */
+  const [denied, setDenied] = useState(false)
 
   const stop = useCallback(() => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current)
@@ -73,6 +75,7 @@ export function QrScanDialog({ onClose, onResult }: {
     stop()
     doneRef.current = false
     setErr('')
+    setDenied(false)
     setStarting(true)
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -89,7 +92,10 @@ export function QrScanDialog({ onClose, onResult }: {
     } catch (e: any) {
       setStarting(false)
       const name = e?.name || ''
-      if (name === 'NotAllowedError' || name === 'SecurityError') setErr(t('scanDenied'))
+      if (name === 'NotAllowedError' || name === 'SecurityError') {
+        setDenied(true)
+        setErr(t('scanDenied'))
+      }
       else if (name === 'NotFoundError' || name === 'OverconstrainedError') setErr(t('scanNoCamera'))
       else setErr(t('scanCameraFail', { msg: e?.message || String(e) }))
     }
@@ -184,6 +190,14 @@ export function QrScanDialog({ onClose, onResult }: {
           {err && (
             <button className="btn btn-ghost btn-sm" onClick={() => void start()}>
               <RefreshCw size={13} />{t('scanRetry')}
+            </button>
+          )}
+          {denied && typeof (window as any).AnTunDesktop?.openAppSettings === 'function' && (
+            <button
+              className="btn btn-primary btn-sm"
+              onClick={() => { void (window as any).AnTunDesktop.openAppSettings().catch(() => {}) }}
+            >
+              <Settings size={13} />{t('scanOpenSettings')}
             </button>
           )}
           <span className="scan-hint muted">{t('scanPasteHint')}</span>

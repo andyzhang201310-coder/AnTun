@@ -1,4 +1,5 @@
 import { Home, Layers, Server, Star, ShieldCheck, Settings, ScrollText, Info, Wifi, WifiOff, Monitor, Smartphone, Tv, Globe } from 'lucide-react'
+import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import type { PageId, Platform } from '../types'
 import { useStore } from '../store'
@@ -34,6 +35,20 @@ export function Sidebar() {
   const platform = useStore((s) => s.platform)
   const connected = useStore((s) => s.conn.connected)
   const t = (k: string) => tr(k, settings.lang)
+  // 底部导航可横向滑动后，切页时要把当前项滚回视野中央（否则点「关于」后看不出选中在哪）
+  const navRef = useRef<HTMLElement | null>(null)
+  const activeNavRef = useRef<HTMLButtonElement | null>(null)
+  useEffect(() => {
+    const nav = navRef.current
+    const el = activeNavRef.current
+    if (!nav || !el) return
+    const left = el.offsetLeft - (nav.clientWidth - el.offsetWidth) / 2
+    try {
+      nav.scrollTo({ left: Math.max(0, left), behavior: 'smooth' })
+    } catch {
+      nav.scrollLeft = Math.max(0, left)
+    }
+  }, [page])
 
   return (
     <>
@@ -102,20 +117,30 @@ export function Sidebar() {
         </div>
       </aside>
 
-      {/* 手机底部导航 */}
-      <nav className="mobile-nav" style={{
+      {/* 手机底部导航：8 个入口在 360dp 宽的手机上放不下（原来 space-around + minWidth 52
+          会把首尾两个挤到屏幕外），改成「等分但允许收缩到可读宽度 + 横向滑动」 */}
+      <nav className="mobile-nav" ref={navRef} style={{
         display: 'none', position: 'fixed', bottom: 0, left: 0, right: 0, zIndex: 50,
         background: 'var(--surface)', borderTop: '1px solid var(--border)',
-        padding: '8px 6px calc(8px + env(safe-area-inset-bottom))', justifyContent: 'space-around',
+        padding: '6px 4px calc(6px + env(safe-area-inset-bottom))',
+        overflowX: 'auto', overflowY: 'hidden', overscrollBehaviorX: 'contain',
+        WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none',
       }}>
         {NAV.map((n) => {
           const Icon = n.icon
           const active = page === n.id
           return (
-            <button key={n.id} onClick={() => setPage(n.id)} style={{
-              display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3,
-              fontSize: 10.5, fontWeight: 650, color: active ? 'var(--brand)' : 'var(--text-3)', minWidth: 52,
-            }}>
+            <button
+              key={n.id}
+              onClick={() => setPage(n.id)}
+              ref={active ? activeNavRef : undefined}
+              style={{
+                // flex: 1 0 60px → 放得下时均分铺满，放不下时按 60px 撑开并可滑动
+                flex: '1 0 60px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3,
+                padding: '4px 2px', fontSize: 10.5, fontWeight: 650,
+                color: active ? 'var(--brand)' : 'var(--text-3)',
+                whiteSpace: 'nowrap', scrollSnapAlign: 'center',
+              }}>
               <Icon size={21} strokeWidth={active ? 2.5 : 2} />
               {t(n.key)}
             </button>

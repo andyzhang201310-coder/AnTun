@@ -373,6 +373,51 @@ regionName 用例   TW/HK/MO → 中国台湾/中国香港/中国澳门；Taiwan
 TV 适配          1920×1080 视口下 html.tv 生效；断点逻辑与桌面共用同一套 CSS
 ```
 
+### 6.8 1.9.0：白屏兜底、老 WebView、扫码权限、导航滑动、应用内更新
+
+| 反馈 | 根因 | 处理 |
+|---|---|---|
+| Windows 安装 1.8.9 后白屏 | 干净用户目录能正常渲染，说明不是打包丢资源；老存档里 `settings: null` / `subNodes: null` / `rules` 不是数组时，`merge` 直接展开会让页面在渲染期抛错。另外 CSP 把 Tauri 的 `ipc.localhost` 挡在 `connect-src` 外 | `store` 的 `merge` 对 settings / 各类数组 / 对象逐项做类型兜底；`public/boot-guard.js` 在 bundle 前同步启动，5 秒后根节点仍空就画诊断卡（错误文本 + 重载 + 重置本地设置）；新增 `ErrorBoundary`；CSP 放行 `http://ipc.localhost ipc:` |
+| Sony BRAVIA 电视（Android 9 / WebView Chromium 66 / armeabi-v7a）装 1.8.9 白屏 | 日志 `TypeError: e.flatMap is not a function`。React 包启动时就用到 `Array.flatMap`（Chromium 69+），Vite 只降级语法不补 API | 新增 `public/polyfills.js`（ES5 特性检测，补 flat/flatMap/at/fromEntries/hasOwn/replaceAll/findLast/Promise.allSettled/globalThis 等），在 bundle 前同步执行；现代内核上全是空操作 |
+| 1080p 电视上布局仍像手机 | 面板 density 320 → `device-width` 只有 960 CSS px，侧栏挤掉四分之一宽 | TV UA 下把 viewport 锁成 `width=1920`（4K 同为 1920 逻辑宽），`html.tv` 字号整体再放大：正文/列表 21px、按钮 21px、统计值 34px、侧栏 300px、内容区 64px 内缩 |
+| 真机扫码点开后无法跳权限设置 | Manifest 没有 `CAMERA`；`WebChromeClient` 没接 `onPermissionRequest`，`getUserMedia` 直接 `NotAllowedError`；前端拒绝态只有「重试」 | Manifest 补 `CAMERA` + `camera required=false`；`onPermissionRequest` 接住 VIDEO_CAPTURE → `requestPermissions` → 回执 `grant/deny`；弹层识别 `NotAllowedError` 后显示「打开系统设置」，桥接 `openAppSettings` 跳 `ACTION_APPLICATION_DETAILS_SETTINGS` |
+| 窄屏手机底部菜单显示不全 | 8 个入口 × `minWidth:52` + `space-around` 在 360dp 下溢出 | 改为 `flex: 1 0 60px` + `overflow-x:auto`（隐藏滚动条），切页时把选中项平滑滚回视野 |
+| 安卓版无法应用内更新 | 旧版把 `appUpdateCheck/appUpdateInstall` 直接抛 `BridgeUnsupported` | 新增 `AppUpdate.kt`：按 ABI 选 APK、GitHub API 取 release assets、校验 `digest`、下载到 `cache/updates`、FileProvider + 系统安装器；前端「关于」页识别 Android 后打开入口 |
+
+**更新源为什么改成 GitHub API**：2026-11-29 在 MuMu 实测 `github.com` 能 ping 通但 443 TCP 超时，
+而 `api.github.com`、`objects.githubusercontent.com` 可达。`releases/latest/download/update.json`
+走的是 `github.com`，会卡到 15 秒超时。现在 `check()` 直接读
+`https://api.github.com/repos/andyzhang201310-coder/AnTun/releases/latest`，
+从 assets 里按 `AnTun_<版本>_<ABI>.apk` 精确匹配；`install()` 用
+`/releases/assets/{id}` + `Accept: application/octet-stream` 下载，302 到 objects 域名。
+API 自带的 `digest: sha256:...` 直接用于校验，不用再维护第二份清单。
+桌面端仍走 `update.json`，两边互不影响。
+
+验证（Sony BRAVIA_ATV3_4K_CN / Android 9 / WebView 66 / 1920×1080 density 320，
+以及 MuMu / Android 15 / 360dp 与 600dp 两档）：
+
+```text
+TV 1.9.0            首页正常渲染；logcat -t 250 无 flatMap / TypeError；公告关闭后侧栏 + 圆环 + 卡片完整
+TV 遥控器           DPAD_DOWN + ENTER 从「首页」切到「模式」，焦点蓝框落在「模式」上
+桌面畸形存档        注入 settings:null / subNodes:null / rules:{} / nodeStats:'bad' 后重载，
+                    #root 282 个节点，诊断卡 false，异常 []
+桌面缺 JS           删除 dist/assets/*.js 后打开，出现「界面没有加载出来 + 原因 + 重置本地设置」卡片
+窄屏底部导航        360dp 初始显示 6 项；横滑后出现「日志」「关于」，点击可切页
+扫码权限            点「扫码同步」弹系统相机授权框；选「不允许」后弹层显示权限说明 +
+                    「打开系统设置」；点击后进入 AnTun 应用权限页，相机列在「不允许」
+更新检查            1.9.0 上自动/手动检查均成功，显示当前版本 1.9.0、最新 1.8.9 与 Release 说明，
+                    不再出现「更新失败：timeout」
+API 资产下载        /releases/assets/807803223 + octet-stream 下载 17 MB，
+                    SHA256 5e4ee6e6… 与 API digest 一致
+```
+
+注意：下载 → 系统安装器这一段在 1.9.0 上无法端到端触发（当前就是最新版，按钮禁用），
+要等下一个版本发布后由 1.9.0 用户实际点一次才算完整验证。校验字段与下载链路已单独验证。
+
+构建侧顺手修了一个坑：`prepare-assets.mjs` 原来会逐文件清空 `assets/www/`，
+受管控环境里批量删除被拦，中途失败反而把目录删掉，后续 `cpSync` 报 ENOENT。
+现在只覆盖不清理，旧 hash 文件留在包里但 `index.html` 只引用当前产物。
+
 ## 7. 当前状态
 
 已完成并实测：
@@ -406,8 +451,9 @@ TV 适配          1920×1080 视口下 html.tv 生效；断点逻辑与桌面�
 
 - **真机（arm64 / v7a 实机）尚未验证**：目前只在 MuMu 的 x86_64 转译环境跑通，
   真机的首次握手耗时、内存占用、后台保活都还没测。
-- **电视盒子未实机验证**：D-pad 用 `adb shell input keyevent` 在模拟器上验证（走的是同一条
-  按键分发路径），真盒子的遥控器码值、旧版 WebView、以及"开机自启进 TV 桌面"都还没跑过。
+- **电视盒子已在 Sony BRAVIA_ATV3_4K_CN 上实测**：Android 9 / WebView 66 / v7a 包，
+  首页渲染与 D-pad 切页均通过（见 §6.8）。其他品牌盒子、4K 面板与"开机自启进 TV 桌面"
+  还没逐型号验证。
 - GOOL、MASQUE 系列未移植（Android 只有 WireGuard / AWG 两条建链路径），
   UI 已隐藏，`CoreConfig` 仍会明确抛 `Unsupported` 兜底。
 - 网络诊断（`netDiagnose`）、局域网同步（`syncShare*`）、广告清单、应用图标仍是 `BridgeUnsupported`。

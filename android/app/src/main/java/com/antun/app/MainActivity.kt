@@ -15,6 +15,8 @@ import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -35,6 +37,8 @@ class MainActivity : Activity() {
     private lateinit var web: WebView
     private lateinit var bridge: AnTunBridge
     private lateinit var assetLoader: WebViewAssetLoader
+    /** 等待运行时授权结果的 WebView 摄像头请求（扫码弹层用） */
+    private var pendingCamera: PermissionRequest? = null
 
     private val isNight get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
         Configuration.UI_MODE_NIGHT_YES
@@ -77,7 +81,9 @@ class MainActivity : Activity() {
             textZoom = 100
             setSupportZoom(false)
             builtInZoomControls = false
-            loadWithOverviewMode = false
+            // TV 的 CSS 视口只有 960px（1080p + density 320），前端会把 viewport 锁到 1920；
+            // 没有这两个开关 WebView 会忽略 width=1920，仍按设备宽排版
+            loadWithOverviewMode = true
             useWideViewPort = true
             cacheMode = WebSettings.LOAD_DEFAULT
             // TV 端给 UA 加标记：前端据此启用遥控器焦点环与首屏自动聚焦（src/lib/tvnav.ts）
@@ -107,6 +113,30 @@ class MainActivity : Activity() {
 
         bridge = AnTunBridge(this, web)
         web.addJavascriptInterface(bridge, "AnTunNative")
+
+        // 扫码走 getUserMedia：WebView 必须显式接住 onPermissionRequest 并授权 VIDEO_CAPTURE，
+        // 否则不管 Manifest 有没有 CAMERA，getUserMedia 都直接抛 NotAllowedError（真机实测）。
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) {
+                val wantsCamera = request.resources.any {
+                    it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
+                }
+                if (!wantsCamera) {
+                    request.deny()
+                    return
+                }
+                if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+                } else {
+                    pendingCamera = request
+                    runCatching { requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA) }
+                        .onFailure {
+                            pendingCamera = null
+                            request.deny()
+                        }
+                }
+            }
+        }
 
         setContentView(web, ViewGroup.LayoutParams(root, root))
         web.loadUrl("https://$ASSET_HOST/assets/www/index.html")
@@ -153,6 +183,24 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
+    /** 摄像头授权回执：把结果续给挂起的 WebView 请求，前端才能继续出画面 */
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_CAMERA) return
+        val req = pendingCamera
+        pendingCamera = null
+        if (req == null) return
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            runCatching { req.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) }
+        } else {
+            runCatching { req.deny() }
+        }
+    }
+
     override fun onPause() {
         web.onPause()
         web.pauseTimers()
@@ -176,5 +224,6 @@ class MainActivity : Activity() {
     companion object {
         const val ASSET_HOST = "appassets.androidplatform.net"
         const val REQ_NOTIF = 1002
+        const val REQ_CAMERA = 1003
     }
 }

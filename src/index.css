@@ -475,6 +475,8 @@ a { color: inherit; text-decoration: none; }
 @media (max-width: 860px) {
   .desktop-sidebar { display: none !important; }
   .mobile-nav { display: flex !important; }
+  /* 底部导航横向滑动时不显示滚动条（仍可滑动） */
+  .mobile-nav::-webkit-scrollbar { display: none; width: 0; height: 0; }
   .content-scroll { padding: 18px 16px 90px; }
   header { padding: 14px 16px 12px !important; }
   .topbar-controls .segment { padding: 2px; }
@@ -509,39 +511,42 @@ a { color: inherit; text-decoration: none; }
 }
 
 /* ============ TV 遥控器：按沙发观看距离整体放大 ============
-   1080p 电视的 WebView 视口通常 1280~1920 CSS px，命中 1600 断点与否取决于面板密度，
-   但 15px 在 3 米外仍然太小。这里用 html.tv 独立放大一档，桌面/手机完全不受影响。 */
+   TV 的 CSS 视口由 src/lib/tvnav.ts 锁到 1920（1080p 面板 1:1），
+   所以这里的 px 基本等于物理像素：正文 22px ≈ 屏高 2%，3 米外可读；
+   桌面/手机不会命中 html.tv，完全不受影响。 */
 html.tv {
-  --stat-label-size: 14px;
-  --stat-value-size: 24px;
-  --stat-sub-size: 13px;
-  --sidebar-w: 288px;
+  --stat-label-size: 19px;
+  --stat-value-size: 34px;
+  --stat-sub-size: 17px;
+  --sidebar-w: 300px;
 }
-html.tv .content-scroll { padding: 34px 52px 76px; }
-html.tv .page-wrap { max-width: 1480px; }
-html.tv header { padding: 22px 52px 18px !important; }
-html.tv .card { padding: 24px; }
-html.tv .card-title { font-size: 19px; }
-html.tv .card-title .sub { font-size: 14px; }
-html.tv .section-title { font-size: 30px; }
-html.tv .section-sub, html.tv .section-sub-inline { font-size: 15px; }
-html.tv .section-notice { font-size: 14px; line-height: 1.55; }
-html.tv .btn { font-size: 16px; padding: 12px 22px; }
-html.tv .btn-sm { font-size: 14px; padding: 9px 14px; }
-html.tv .nav-item { font-size: 17px !important; padding: 14px 16px !important; }
-html.tv .node-row .cell { font-size: 15px; }
-html.tv .table-head { font-size: 13px; }
-html.tv .field-label .t { font-size: 16px; }
-html.tv .field-label .d { font-size: 13.5px; }
-html.tv .input, html.tv .select { font-size: 15px; height: 40px; }
-html.tv .connect-sub { font-size: 13px; max-width: 210px; }
-/* 4K / 大屏电视：视口更宽时再放大一档 */
-@media (min-width: 1600px) {
-  html.tv { --stat-label-size: 16px; --stat-value-size: 27px; --stat-sub-size: 14px; }
-  html.tv .section-title { font-size: 34px; }
-  html.tv .btn { font-size: 18px; }
-  html.tv .node-row .cell { font-size: 17px; }
-  html.tv .nav-item { font-size: 18px !important; }
+html.tv .content-scroll { padding: 40px 64px 96px; }
+html.tv .page-wrap { max-width: 1560px; }
+html.tv header { padding: 26px 64px 20px !important; }
+html.tv .card { padding: 28px; }
+html.tv .card-title { font-size: 26px; margin-bottom: 18px; }
+html.tv .card-title .sub { font-size: 18px; }
+html.tv .section-title { font-size: 44px; }
+html.tv .section-sub, html.tv .section-sub-inline { font-size: 21px; }
+html.tv .section-notice { font-size: 18px; line-height: 1.55; }
+html.tv .btn { font-size: 21px; padding: 15px 26px; border-radius: 14px; }
+html.tv .btn-sm { font-size: 18px; padding: 11px 16px; }
+html.tv .nav-item { font-size: 22px !important; padding: 18px 18px !important; border-radius: 14px; }
+html.tv .node-row .cell { font-size: 21px; }
+html.tv .table-head { font-size: 17px; }
+html.tv .field-label .t { font-size: 22px; }
+html.tv .field-label .d { font-size: 17px; }
+html.tv .input, html.tv .select { font-size: 20px; height: 48px; }
+html.tv .connect-sub { font-size: 18px; max-width: 240px; }
+html.tv .muted { font-size: 18px; }
+html.tv .badge { font-size: 16px; padding: 4px 11px; }
+/* 4K / 超宽视口：再放大一档 */
+@media (min-width: 2400px) {
+  html.tv { --stat-label-size: 22px; --stat-value-size: 40px; --stat-sub-size: 19px; }
+  html.tv .section-title { font-size: 52px; }
+  html.tv .btn { font-size: 24px; }
+  html.tv .node-row .cell { font-size: 24px; }
+  html.tv .nav-item { font-size: 25px !important; }
 }
 /* TV 遥控器/K 导航焦点 */
 @media (pointer: coarse) and (min-width: 1200px) {

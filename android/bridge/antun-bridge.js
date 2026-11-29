@@ -73,6 +73,8 @@
     // 只有 Toast 是一定能被看见的。
     toast: function (text) { return call('toast', { text: String(text == null ? '' : text) }) },
     quit: function () { return call('quit') },
+    // 跳到系统「应用详情」页：扫码权限被永久拒绝后，只能在这里手动打开相机权限
+    openAppSettings: function () { return call('openAppSettings') },
     onQuitRequest: function (cb) { quitCb = cb },
     isElevated: function () { return call('isElevated') },
     relaunchElevated: function () { return call('relaunchElevated') },

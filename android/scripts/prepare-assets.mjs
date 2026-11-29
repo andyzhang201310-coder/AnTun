@@ -11,10 +11,12 @@
  * 否则 useEngine 首帧读 window.AnTunDesktop 读到 undefined，会误判成纯 Web 环境。
  * 只靠 WebView 的 onPageStarted 注入不可靠（时机可能晚于模块脚本）。
  *
- * 注意：清目录用「逐文件 unlink + rmdir」而不是 fs.rm(recursive)。
- * 后者在受限的执行环境里会触发删除钩子直接失败，构建脚本不该依赖这种能力。
+ * 注意：目标目录只覆盖、不清空。
+ * 早期的「逐文件 unlink + rmdir」在受管控环境里会触发批量删除保护，
+ * 中途失败反而把目录删掉，导致后续 cpSync 报 ENOENT。旧 hash 文件留在 APK 里
+ * 不影响运行（index.html 只引用当前产物），比让构建挂掉强。
  */
-import { cpSync, existsSync, mkdirSync, readdirSync, rmdirSync, statSync, unlinkSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -30,9 +32,10 @@ export async function prepareAssets() {
   if (!existsSync(dist)) throw new Error('找不到 dist/，请先运行 npm run build')
   if (!existsSync(bridgeSrc)) throw new Error('找不到 android/bridge/antun-bridge.js')
 
-  removeTreeQuiet(target)
+  // 不再清空：受管控环境下批量 unlink 会被拦，半途失败连目录都没了。
+  // force 覆盖同名文件；旧 hash 产物留着只是多占一点体积。
   mkdirSync(target, { recursive: true })
-  cpSync(dist, target, { recursive: true })
+  cpSync(dist, target, { recursive: true, force: true })
   cpSync(bridgeSrc, join(target, 'antun-bridge.js'))
 
   const indexPath = join(target, 'index.html')
@@ -53,31 +56,6 @@ export async function prepareAssets() {
   const mb = (dirSize(target) / 1048576).toFixed(2)
   const bridgeKb = (statSync(join(target, 'antun-bridge.js')).size / 1024).toFixed(1)
   console.log(`[android-assets] ok: dist → assets/www (${mb} MiB), bridge ${bridgeKb} KiB`)
-}
-
-/**
- * 清空目标目录；删不动就降级。
- *
- * 某些受管控的执行环境对「单轮批量删除」有硬保护（一次删几十个文件直接报错）。
- * 构建不该因此中断：旧文件留着只是多占一点 APK 体积（index.html 只引用当前
- * 那份带 hash 的产物），正常开发机上仍会清理干净。
- */
-function removeTreeQuiet(dir) {
-  try {
-    removeTree(dir)
-  } catch (e) {
-    console.warn(`[android-assets] 跳过清理（${e.message.split('\n')[0]}），改为覆盖复制`)
-  }
-}
-
-function removeTree(dir) {
-  if (!existsSync(dir)) return
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
-    const p = join(dir, e.name)
-    if (e.isDirectory()) removeTree(p)
-    else unlinkSync(p)
-  }
-  rmdirSync(dir)
 }
 
 function dirSize(dir) {

@@ -368,14 +368,26 @@ export const useStore = create<AppStore>()(
     {
       name: 'antun-prefs',
       storage: createJSONStorage(() => persistStorage),
-      // 老版本存档缺少新增设置项：用默认值补齐，避免新功能读到 undefined
+      // 老版本存档缺少新增设置项：用默认值补齐，避免新功能读到 undefined。
+      // 同时做类型兜底：旧版本可能存过 `subNodes: null`、`coloLog` 不是数组之类的结构，
+      // 直接展开会让页面在渲染期抛错（外网白屏事故就是这么来的）。
       merge: (persisted, current) => {
         const saved = (persisted || {}) as Partial<typeof current>
+        const arr = <T,>(v: unknown, fallback: T[]): T[] => (Array.isArray(v) ? (v as T[]) : fallback)
+        const obj = <T extends object>(v: unknown, fallback: T): T =>
+          v && typeof v === 'object' && !Array.isArray(v) ? (v as T) : fallback
         return {
           ...current,
           ...saved,
-          settings: { ...current.settings, ...(saved.settings || {}) },
-        }
+          settings: { ...current.settings, ...obj<Partial<typeof current.settings>>(saved.settings, {}) },
+          subNodes: arr(saved.subNodes, current.subNodes),
+          subscriptions: arr(saved.subscriptions, current.subscriptions),
+          savedNodes: arr(saved.savedNodes, current.savedNodes),
+          rules: arr(saved.rules, current.rules),
+          coloLog: obj(saved.coloLog, current.coloLog),
+          allowedCountries: arr(saved.allowedCountries, current.allowedCountries),
+          nodeStats: obj(saved.nodeStats, current.nodeStats),
+        } as typeof current
       },
       partialize: (s) => ({
         settings: s.settings,

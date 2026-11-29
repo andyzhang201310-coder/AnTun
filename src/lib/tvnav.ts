@@ -204,6 +204,14 @@ export function installTvNav() {
   // 有标记就先把焦点落在一个可点元素上，遥控器第一次按下就有反馈。
   if (/AnTunTV/i.test(navigator.userAgent)) {
     document.documentElement.classList.add('tv')
+    /**
+     * 电视的面板密度普遍是 2x（1080p + density 320），device-width 只有 960 CSS px，
+     * 按设备宽排版等于把 65 寸电视当成一台竖屏手机：侧栏挤掉 1/4 宽、三列卡片挤成一坨。
+     * 这里按电视惯例把逻辑宽锁在 1920（1080p 面板 1:1 映射），再用 html.tv 放大字号。
+     * 4K 电视 density 同为 2x → 物理 3840 / 2 = 1920，同样命中。
+     */
+    const vp = document.querySelector('meta[name="viewport"]')
+    if (vp) vp.setAttribute('content', 'width=1920, user-scalable=no')
     const kick = () => {
       const first = candidates()[0]
       if (first) focusTo(first)

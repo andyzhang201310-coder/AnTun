@@ -14,6 +14,10 @@ export function AboutPage() {
   const store = useStore()
   const t = (k: string, vars?: Record<string, string | number>) => tr(k, store.settings.lang, vars)
   const isDesk = !!(window as any).AnTunDesktop?.isDesktop
+  const isAndroid = /Android/i.test(navigator.userAgent)
+  // Android 桥接层伪装成 AnTunDesktop，所以这里不能只看 isDesk：
+  // 真机与模拟器 UA 都带 Android，必须让「关于」页的更新卡片在手机上也能用。
+  const canUpdate = isDesk || isAndroid
   const [appVersion, setAppVersion] = useState('')
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null)
   const [appBusy, setAppBusy] = useState<'check' | 'install' | null>(null)
@@ -21,12 +25,12 @@ export function AboutPage() {
   const [appMsg, setAppMsg] = useState<{ ok: boolean; text: string } | null>(null)
 
   useEffect(() => {
-    if (!isDesk) return
+    if (!canUpdate) return
     const desk = (window as any).AnTunDesktop
     desk.appInfo?.().then((info: AppInfo) => setAppVersion(info.version)).catch(() => {})
     desk.appUpdateCheck?.().then((info: AppUpdateInfo) => setAppUpdate(info)).catch(() => {})
     desk.onAppUpdateProgress?.((p: AppUpdateProgress) => setAppProgress(p))
-  }, [isDesk])
+  }, [canUpdate])
 
   const checkAppUpdate = async () => {
     const desk = (window as any).AnTunDesktop
@@ -49,10 +53,19 @@ export function AboutPage() {
     if (!desk?.appUpdateInstall) return
     setAppBusy('install')
     setAppMsg(null)
-    setAppProgress({ phase: 'downloading', downloaded: 0, total: appUpdate?.size || 0, message: t('appInstalling') })
+    setAppProgress({
+      phase: 'downloading', downloaded: 0, total: appUpdate?.size || 0,
+      message: isAndroid ? t('appUpdateDownloadingAndroid') : t('appInstalling'),
+    })
     try {
-      await desk.appUpdateInstall()
-      setAppMsg({ ok: true, text: t('appUpdateOk') })
+      const res: any = await desk.appUpdateInstall()
+      // Android 的返回体里带 ok / needsPermission / message：
+      // 系统安装权限没开时原生会先跳设置页，这里必须把原因说清楚，不能显示「安装成功」。
+      if (res && res.ok === false) {
+        setAppMsg({ ok: false, text: res.message || t('appUpdateFail', { msg: res.version || '' }) })
+      } else {
+        setAppMsg({ ok: true, text: isAndroid ? t('appUpdateOkAndroid') : t('appUpdateOk') })
+      }
     } catch (e: any) {
       setAppProgress(null)
       const message = e?.message || String(e)
@@ -82,7 +95,7 @@ export function AboutPage() {
       {/* 应用整包自更新 */}
       <Card title={<><Rocket size={16} />{t('cardAppUpdate')}</>}>
         <div className="muted" style={{ fontSize: 12, lineHeight: 1.6, marginBottom: 12 }}>
-          {isDesk ? t('cardAppUpdateDesc') : t('appUpdateDesktopOnly')}
+          {isAndroid ? t('cardAppUpdateDescAndroid') : isDesk ? t('cardAppUpdateDesc') : t('appUpdateDesktopOnly')}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
           <span className="badge">{t('appCurrentVersion')}: {appVersion || '—'}</span>
@@ -107,12 +120,12 @@ export function AboutPage() {
           </div>
         )}
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          <button className="btn btn-outline btn-sm" disabled={!isDesk || appBusy !== null}
+          <button className="btn btn-outline btn-sm" disabled={!canUpdate || appBusy !== null}
             onClick={checkAppUpdate}>
             <RefreshCw size={14} />{appBusy === 'check' ? t('appChecking') : t('appCheckUpdate')}
           </button>
           <button className="btn btn-primary btn-sm"
-            disabled={!isDesk || appBusy !== null || !appUpdate?.available || store.conn.connected || store.conn.connecting}
+            disabled={!canUpdate || appBusy !== null || !appUpdate?.available || store.conn.connected || store.conn.connecting}
             onClick={installAppUpdate} title={t('appUpdateDisconnectFirst')}>
             <Download size={14} />{appBusy === 'install' ? t('appInstalling') : t('appUpdateNow')}
           </button>
