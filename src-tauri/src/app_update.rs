@@ -100,7 +100,8 @@ fn curl_text(url: &str, timeout: u64) -> Result<String, String> {
     String::from_utf8(out.stdout).map_err(|e| format!("decode response: {}", e))
 }
 
-/// 优先 GitHub API，失败走镜像；本机调试可用 ANTUN_UPDATE_MANIFEST 指向本地文件或 URL。
+/// 优先 GitHub 的 releases/latest/download 直链：不经过 API，避免未认证 API 的出口 IP 限流。
+/// 下载失败时由 read_manifest 自动切镜像；本机调试可用 ANTUN_UPDATE_MANIFEST 指向本地文件或 URL。
 fn manifest_url() -> Result<String, String> {
     if let Ok(override_value) = std::env::var("ANTUN_UPDATE_MANIFEST") {
         let value = override_value.trim().to_string();
@@ -108,15 +109,10 @@ fn manifest_url() -> Result<String, String> {
             return Ok(value);
         }
     }
-    let api = format!("{}/repos/{}/releases/latest", GH_API, ANTUN_REPO);
-    let text = curl_text(&api, 30).or_else(|_| curl_text(&format!("{}{}", GH_PROXY, api), 30))?;
-    let release: GhRelease = serde_json::from_str(&text).map_err(|e| format!("解析 Release 失败: {}", e))?;
-    let asset = release
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case(MANIFEST_NAME))
-        .ok_or("最新 Release 中未提供 update.json 更新清单")?;
-    Ok(asset.browser_download_url.clone())
+    Ok(format!(
+        "https://github.com/{}/releases/latest/download/{}",
+        ANTUN_REPO, MANIFEST_NAME
+    ))
 }
 
 fn read_manifest() -> Result<UpdateManifest, String> {
