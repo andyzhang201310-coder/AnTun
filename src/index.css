@@ -89,7 +89,10 @@ a { color: inherit; text-decoration: none; }
   padding: 20px;
 }
 .card-title { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; color: var(--text); margin: 0 0 16px; }
-.card-title .sub { font-size: 12px; font-weight: 500; color: var(--text-3); margin-left: auto; }
+/* 卡片副标题与卡片内说明统一到同一档：12px / --text-3 / 1.55。
+   以前 11px、11.5px、12.5px 混着用，同一屏里几种描述文字大小不一。 */
+.card-title .sub { font-size: 12px; font-weight: 500; color: var(--text-3); margin-left: auto; line-height: 1.55; }
+.card-desc { font-size: 12px; line-height: 1.6; color: var(--text-3); }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
 .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
 .stack { display: flex; flex-direction: column; gap: 18px; }
@@ -125,14 +128,26 @@ a { color: inherit; text-decoration: none; }
 .badge-gray { background: var(--surface-3); color: var(--text-2); }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 
-/* ============ 开关 ============ */
-.switch { position: relative; width: 42px; height: 24px; border-radius: 999px; background: var(--border-strong); opacity: .85; transition: background .25s, opacity .25s; flex: none; }
-.switch.on { background: linear-gradient(135deg, var(--brand), var(--brand-2)); }
-.switch::after {
-  content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px;
-  border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.2); transition: transform .25s;
+/* ============ 开关 ============
+   全站唯一实现：44×25，手柄 19，行程 19。
+   原来 42×24 + opacity .85，手机上看去发灰、边界也糊；改成实色轨道 + 1px 内描边 +
+   开启态一层淡投影，关闭/开启的对比一眼能分清。 */
+.switch {
+  position: relative; width: 44px; height: 25px; border-radius: 999px;
+  background: var(--border-strong); flex: none;
+  box-shadow: inset 0 0 0 1px rgba(17, 19, 23, .06);
+  transition: background .25s, box-shadow .25s;
 }
-.switch.on::after { transform: translateX(18px); }
+.switch.on {
+  background: linear-gradient(135deg, var(--brand), var(--brand-2));
+  box-shadow: inset 0 0 0 1px rgba(17, 19, 23, 0), 0 2px 7px rgba(91, 110, 245, .3);
+}
+.switch::after {
+  content: ''; position: absolute; top: 3px; left: 3px; width: 19px; height: 19px;
+  border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .22);
+  transition: transform .22s cubic-bezier(.32, .72, .4, 1);
+}
+.switch.on::after { transform: translateX(19px); }
 /* 禁用态必须一眼看出来：此前 disabled 只挡住了点击、外观没变，
    订阅模式下 Psiphon 看起来还是可开的，点上去没反应像 bug。
    这里灰掉底色 + 手柄不再高亮 + 禁用光标，状态和“能不能点”一致。 */
@@ -149,12 +164,12 @@ a { color: inherit; text-decoration: none; }
 .field-row.is-disabled .d { opacity: .55; }
 .field-label { flex: 1; min-width: 0; }
 .field-label .t { font-size: 13px; font-weight: 600; color: var(--text); }
-.field-label .d { font-size: 11px; color: var(--text-3); margin-top: 2px; line-height: 1.4; }
+.field-label .d { font-size: 12px; color: var(--text-3); margin-top: 3px; line-height: 1.55; }
 /* 规则行标题：类型徽标 + 值 + 「内置」徽标。值单行省略，
    徽标 flex:none，两者不会再互相挤到下一行（手机上由 .rule-row 网格接管成两行） */
-.rule-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.rule-title { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11.5px; }
 .rule-title .badge { flex: none; }
-.rule-title .rule-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rule-title .rule-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; letter-spacing: -.1px; }
 .input, .select {
   background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
   border-radius: 10px; padding: 8px 11px; font-size: 13px; outline: none; transition: border-color .2s;
@@ -205,7 +220,7 @@ a { color: inherit; text-decoration: none; }
   display: inline-flex; align-items: center; gap: 5px; flex: none;
   color: var(--text-3); font-size: 11px; font-weight: 700; white-space: nowrap;
 }
-.proto-hint { font-size: 11px; line-height: 1.55; color: var(--text-3); margin-top: 7px; }
+.proto-hint { font-size: 12px; line-height: 1.55; color: var(--text-3); margin-top: 7px; }
 /* 设置页里降级为只读的协议项：与可点的分段控件同高，避免整行跳动 */
 .proto-readonly {
   display: inline-flex; align-items: center; gap: 8px;
@@ -285,7 +300,9 @@ a { color: inherit; text-decoration: none; }
 .flag-option-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .flag-option-hint { flex: none; font-size: 11px; color: var(--text-3); }
 .flag-empty { padding: 10px; font-size: 12px; color: var(--text-3); text-align: center; }
-.home-node-pick-hint { font-size: 11px; line-height: 1.5; }
+.home-node-pick-hint { font-size: 12px; line-height: 1.55; }
+/* 卡片右下角的次选动作（如订阅模式下「改用 WARP」）：靠右、不抢主按钮 */
+.home-node-pick-foot { display: flex; justify-content: flex-end; margin-top: 4px; }
 /* 上次连接失败的原因：与节点提示同区，橙色不抢眼但能看见操作入口 */
 .home-last-error {
   display: flex; align-items: flex-start; gap: 8px;
@@ -466,8 +483,10 @@ a { color: inherit; text-decoration: none; }
   font-size: 11.5px; line-height: 1.45; color: var(--text-3);
   margin: 5px 0 0; text-wrap: pretty;
 }
-/* 多行说明的开关行：说明单独占一行（见手机媒体查询里的 grid 版式） */
-.field-row > .d-wide { display: none; }
+/* 多行说明的开关行：说明单独占一行（见手机媒体查询里的 grid 版式）。
+   它脱离 .field-label 后继承不到 .d 的字号与颜色，会退回卡片正文的 13px 深色，
+   在手机上看起来比同层级说明大一号 —— 这里显式对齐 12px / --text-3。 */
+.field-row > .d-wide { display: none; font-size: 12px; line-height: 1.55; color: var(--text-3); }
 .divider { height: 1px; background: var(--border); margin: 4px 0; }
 .fade-in { animation: fade .35s ease both; }
 @keyframes fade { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
@@ -715,8 +734,8 @@ html.tv .badge { font-size: 16px; padding: 4px 11px; }
   font-size: 11.5px;
 }
 .backup-hint {
-  font-size: 11.5px;
-  line-height: 1.7;
+  font-size: 12px;
+  line-height: 1.65;
   margin-top: 6px;
 }
 .backup-import {
@@ -982,7 +1001,7 @@ textarea::placeholder {
      长描述（如「缓存端点」的说明）因为总和超出容器才换到第二行，
      换行后标题拿到整行宽度，也就不会再被压成「缓存 / 端点」两行。 */
   .card-title { flex-wrap: wrap; row-gap: 4px; align-items: flex-start; }
-  .card-title .sub { flex: 0 0 auto; max-width: 100%; margin-left: auto; font-size: 11px; line-height: 1.5; }
+  .card-title .sub { flex: 0 0 auto; max-width: 100%; margin-left: auto; font-size: 12px; line-height: 1.55; }
 
   /* 首页「已选节点 + 订阅模式 + 扫描端点」这一行：
      三个元素都设 flex:none 让它们不参与收缩（原来是 flex 默认 shrink=1，
@@ -1021,7 +1040,7 @@ textarea::placeholder {
   /* 规则行：窄屏改成两行——类型 + 值 +「内置」在上，策略 + 删除在下。
      原来是单行硬挤，只要地址长一点「内置」就被挤到下一行（与类型徽标错位）。 */
   .rule-row {
-    display: grid; grid-template-columns: 42px minmax(0, 1fr) auto;
+    display: grid; grid-template-columns: 44px minmax(0, 1fr) auto;
     column-gap: 10px; row-gap: 8px; align-items: center;
   }
   .rule-row > .switch { grid-column: 1; grid-row: 1 / 3; align-self: center; }

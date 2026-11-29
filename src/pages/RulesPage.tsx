@@ -102,7 +102,7 @@ export function RulesPage() {
                   <div className="field-label">
                     {/* 类型徽标 + 值 + 「内置」：值单行省略，徽标不参与压缩，
                         窄屏改由 .rule-row 网格排成两行，不再把「内置」挤到下一行 */}
-                    <div className="t mono rule-title" style={{ fontSize: 12.5 }} title={r.value || undefined}>
+                    <div className="t mono rule-title" title={r.value || undefined}>
                       <span className="badge badge-gray" style={{ fontSize: 10 }}>{r.type}</span>
                       <span className="rule-value">{r.value || '—'}</span>
                       {r.builtin && <span className="badge badge-blue" style={{ fontSize: 10 }}>{t('builtin')}</span>}

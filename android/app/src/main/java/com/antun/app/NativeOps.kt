@@ -20,6 +20,33 @@ object NativeOps {
     private const val KEY_PSIPHON_REGION = "psiphon_region"
     private const val KEY_CRED_ERROR = "cred_error"
 
+    /**
+     * 局域网同步链接 → 备份 JSON。
+     *
+     * 与桌面端 sync_fetch_url 同一套策略：分享地址 `/p/<token>` 对浏览器返回的是
+     * 「下载备份」说明页，真正的 JSON 在同一目录的 `antun-backup.json`。
+     * 按「先试 JSON 目录、后试原地址」的顺序取，且只接受以 `{` 开头的内容 ——
+     * 否则 HTML 会被当成备份塞进 applyBackup，报出「订阅地址返回的是网页」这种对不上场景的错。
+     */
+    private fun fetchSyncBackup(url: String): String {
+        if (url.isEmpty()) throw IllegalArgumentException("缺少同步链接")
+        val base = url.trimEnd('/')
+        val candidates = ArrayList<String>(2)
+        if (!base.lowercase().endsWith(".json")) candidates.add("$base/antun-backup.json")
+        candidates.add(base)
+        var lastErr = "对端没有返回可用的备份内容"
+        for (target in candidates) {
+            try {
+                val text = NativeHttp.getRaw(target, 20000)
+                if (text.trimStart().startsWith("{")) return text
+                lastErr = "该地址返回的不是备份文件，请在 AnTun 里重新生成二维码"
+            } catch (e: Exception) {
+                lastErr = e.message ?: e.toString()
+            }
+        }
+        throw java.io.IOException(lastErr)
+    }
+
     fun handle(activity: MainActivity, method: String, a: JSONObject): Any? = when (method) {
 
         // ── 环境 ────────────────────────────────────────────────
@@ -255,11 +282,7 @@ object NativeOps {
         // 二维码/局域网链接导入：桌面端「分享」起的是一台临时 HTTP 服务，
         // WebView 里的 fetch 会被 CORS 拦，必须回到原生 HTTP（同样是 CORS 无关的实现）。
         // 返回体就是备份 JSON 原文，解析交给前端 applyBackup。
-        "syncFetchUrl" -> {
-            val url = a.optString("url").trim()
-            if (url.isEmpty()) throw IllegalArgumentException("缺少同步链接")
-            NativeHttp.getText(url, 20000)
-        }
+        "syncFetchUrl" -> fetchSyncBackup(a.optString("url").trim())
 
         // ── 尚未接入：局域网分享服务端（安卓端只做「接收方」，不开端口）──
         "syncShareStart", "syncShareStop", "syncShareStatus" ->

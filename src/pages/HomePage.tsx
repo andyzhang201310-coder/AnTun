@@ -501,6 +501,16 @@ export function HomePage() {
                 <button className="btn btn-ghost btn-sm" onClick={() => store.setPage('modes')}>{t('goImportSub')}</button>
               </div>
             )}
+            {/* 订阅模式下还没选节点（比如刚开订阅模式、或订阅里一个节点都没导入）时，
+                卡片右下角给一个出口：直接切回 WARP 自动选点。桌面端一直有这入口，
+                手机上没有的话用户只能去「模式」页跳一圈。 */}
+            {settings.connMode === 'subscription' && !subNode && (
+              <div className="home-node-pick-foot">
+                <button className="btn btn-ghost btn-sm" disabled={switching} onClick={() => void pinWarp(null)}>
+                  {t('switchToWarp')}
+                </button>
+              </div>
+            )}
             {subNode && (
               <div className="home-node-pick-active">
                 <Star size={13} fill="var(--brand)" color="var(--brand)" />

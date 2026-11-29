@@ -378,7 +378,7 @@ export function SettingsPage() {
     <div className="page-wrap fade-in stack">
       {/* WARP 账户 */}
       <Card title={<><KeyRound size={16} />{t('cardAccount')}</>}>
-        <div className="muted" style={{ fontSize: 12, lineHeight: 1.6, marginBottom: 12 }}>
+        <div className="card-desc" style={{ marginBottom: 12 }}>
           {t(isAndroid ? 'cardAccountDescAndroid' : 'cardAccountDesc')}
         </div>
         <FieldRow title={t('accountStatus')} control={
@@ -430,7 +430,7 @@ export function SettingsPage() {
 
       {/* 内核更新 */}
       <Card title={<><Download size={16} />{t('cardCoreUpdate')}</>}>
-        <div className="muted" style={{ fontSize: 12, lineHeight: 1.6, marginBottom: 12 }}>
+        <div className="card-desc" style={{ marginBottom: 12 }}>
           {isAndroid ? t('coreUpdateAndroid') : isDesk ? t('cardCoreUpdateDesc') : t('coreUpdateDesktopOnly')}
         </div>
         {(['mihomo', 'psiphon'] as const).map((kind) => {

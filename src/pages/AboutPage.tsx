@@ -113,14 +113,14 @@ export function AboutPage() {
           }}><ShieldCheck size={28} /></div>
           <div>
             <div style={{ fontSize: 22, fontWeight: 800 }}>AnTun</div>
-            <div className="muted" style={{ fontSize: 12 }}>{t('appTagline')}</div>
+            <div className="card-desc">{t('appTagline')}</div>
           </div>
         </div>
       </Card>
 
       {/* 应用整包自更新 */}
       <Card title={<><Rocket size={16} />{t('cardAppUpdate')}</>}>
-        <div className="muted" style={{ fontSize: 12, lineHeight: 1.6, marginBottom: 12 }}>
+        <div className="card-desc" style={{ marginBottom: 12 }}>
           {isAndroid ? t('cardAppUpdateDescAndroid') : isDesk ? t('cardAppUpdateDesc') : t('appUpdateDesktopOnly')}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>

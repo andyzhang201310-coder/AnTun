@@ -258,7 +258,7 @@ export function ModesPage() {
             { value: 'subscription', label: t('modeSubscription') },
           ]}
         />
-        <div className="muted" style={{ fontSize: 12, marginTop: 12, lineHeight: 1.7 }}>
+        <div className="card-desc" style={{ marginTop: 12 }}>
           {s.connMode === 'warp' ? t('modeWarpDesc') : t('modeSubscriptionDesc')}
         </div>
       </Card>
@@ -303,7 +303,7 @@ export function ModesPage() {
                 <Toggle checked={s.subViaWarp} onChange={(v) => store.setSetting('subViaWarp', v)} />
               } />
             )}
-            <div className="muted" style={{ fontSize: 11.5, marginTop: 10 }}>{t('subExitApply')}</div>
+            <div className="card-desc" style={{ marginTop: 10 }}>{t('subExitApply')}</div>
           </Card>
 
           <Card title={<><RefreshCw size={16} />{t('subscriptionList')}</>} sub={t('totalNodes', { n: subNodes.length })}>

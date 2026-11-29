@@ -16,6 +16,8 @@ object NativeHttp {
     private const val UA = "AnTun/1.0 (+subscription)"
     /** 部分机场按 UA 区分返回 Clash YAML 还是 base64 链接，兜底再问一次 */
     private const val UA_CLASH = "clash.meta/v1.19.0"
+    /** 与桌面端 sync_fetch_url 的 curl UA 对齐：对端据此判定是同步客户端而不是浏览器 */
+    private const val UA_SYNC = "AnTun-Sync/1"
 
     fun getText(url: String, timeoutMs: Int = 30000): String {
         val lower = url.lowercase()
@@ -31,6 +33,21 @@ object NativeHttp {
             if (looksHtml) throw IOException("订阅地址返回的是网页而不是订阅内容")
         }
         return body
+    }
+
+    /**
+     * 原样抓取，不做「网页 / 订阅」判定。
+     *
+     * 局域网同步的链接是 `http://ip:port/p/<token>`，这个地址对浏览器返回的是
+     * 「下载备份」说明页，真正的 JSON 在同一目录的 `antun-backup.json`。
+     * 所以链接导入必须能拿到 HTML 自己去筛候选地址，不能在 getText 里就被判死。
+     */
+    fun getRaw(url: String, timeoutMs: Int = 20000): String {
+        val lower = url.lowercase()
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            throw IllegalArgumentException("链接需以 http:// 或 https:// 开头")
+        }
+        return request(url, UA_SYNC, timeoutMs)
     }
 
     private fun request(url: String, ua: String, timeoutMs: Int, redirects: Int = 3): String {
