@@ -39,6 +39,9 @@ android/app/build/
 android/local.properties
 android/app/src/main/assets/www/
 
+# APK 归档：AnTun_<版本>_<ABI>.apk，只增不删
+dist-apk/
+
 # 签名材料：绝不入库（丢失后无法覆盖升级已安装的包）
 android/keystore.properties
 android/*.jks
