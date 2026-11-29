@@ -31,19 +31,23 @@ export function Toggle({ checked, onChange, disabled, title }: {
   )
 }
 
-export function FieldRow({ title, desc, control, disabled }: {
+export function FieldRow({ title, desc, control, disabled, stack }: {
   title: string; desc?: string; control: ReactNode; disabled?: boolean
+  /** 控件很宽（三档分段 / 协议只读块）时独占一行，避免标题被压成竖排（手机上生效） */
+  stack?: boolean
 }) {
   // 说明超过一行时（手机上 26 个字符基本就要折行），开关要跟标题对齐而不是浮在整段中间。
   // 只用 CSS 判断不了「这段文字实际折了几行」，所以在这里按文案长度打个标记，样式在 index.css。
   const multiline = !!desc && desc.length > 26
   return (
-    <div className={`field-row ${disabled ? 'is-disabled' : ''} ${multiline ? 'is-multiline' : ''}`}>
+    <div className={`field-row ${disabled ? 'is-disabled' : ''} ${multiline ? 'is-multiline' : ''} ${stack ? 'is-stacked' : ''}`}>
       <div className="field-label">
         <div className="t">{title}</div>
         {desc && <div className="d">{desc}</div>}
       </div>
       {control}
+      {/* 手机上把说明搬到整行宽度（窄列里会被折成 4~8 行）；桌面端 display:none */}
+      {multiline && <div className="d d-wide" aria-hidden="true">{desc}</div>}
     </div>
   )
 }

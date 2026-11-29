@@ -11,7 +11,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
@@ -281,13 +281,25 @@ pub fn app_update_check() -> Result<AppUpdateInfo, String> {
     })
 }
 
+/// 应用自更新：下载 + 校验 + 静默安装。
+///
+/// **必须是 async 命令**：Tauri 里非 async 的 command 跑在主线程上，
+/// 下载期间主线程被占住，watcher 线程 emit 出来的 `app-update-progress` 全部排在队列里
+/// 发不出 JS —— 表现就是「进度条一直 0%、不动，但确实在下」。改成 async + spawn_blocking 后，
+/// 下载线程与主线程解耦，前端每 200ms 能收到一次真实进度。
 #[tauri::command]
-pub fn app_update_install(
-    app: AppHandle,
-    state: State<'_, crate::core::CoreState>,
-) -> Result<AppUpdateInfo, String> {
-    if crate::core::is_running(&state) {
-        return Err("请先断开当前连接再更新应用".into());
+pub async fn app_update_install(app: AppHandle) -> Result<AppUpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || install_blocking(app))
+        .await
+        .map_err(|e| format!("更新任务异常：{}", e))?
+}
+
+fn install_blocking(app: AppHandle) -> Result<AppUpdateInfo, String> {
+    {
+        let state = app.state::<crate::core::CoreState>();
+        if crate::core::is_running(&state) {
+            return Err("请先断开当前连接再更新应用".into());
+        }
     }
 
     let manifest = read_manifest()?;

@@ -129,6 +129,7 @@ object AppUpdate {
      * 这样前端能拿到明确的成功/失败，而不是「点了没反应」。
      */
     fun install(context: Context): JSONObject = JSONObject().apply {
+        progress(0, 0, "正在获取更新清单")
         val asset = pickAsset(fetchJson(API_URL))
             ?: throw IOException("更新清单还没有安卓资产，请稍后重试或到 GitHub Release 手动下载")
 
@@ -139,10 +140,14 @@ object AppUpdate {
             (asset.sha256.isEmpty() || sha256(apk).equals(asset.sha256, ignoreCase = true))
         if (!reusable) {
             if (apk.exists()) apk.delete()
-            download(asset.url, apk)
+            download(asset.url, apk, asset.size)
+        } else {
+            val size = apk.length().coerceAtLeast(1)
+            progress(size, size, "安装包已存在，跳过下载")
         }
 
         if (asset.sha256.isNotEmpty()) {
+            progress(apk.length(), apk.length().coerceAtLeast(1), "正在校验安装包")
             val got = sha256(apk)
             if (!got.equals(asset.sha256, ignoreCase = true)) {
                 apk.delete()
@@ -161,6 +166,7 @@ object AppUpdate {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 )
             }
+            progress(apk.length(), apk.length().coerceAtLeast(1), "需要允许「安装未知应用」")
             put("ok", false)
             put("needsPermission", true)
             put("message", "请先允许「安装未知应用」，再回到 AnTun 点一次更新")
@@ -173,6 +179,7 @@ object AppUpdate {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
+        progress(apk.length(), apk.length().coerceAtLeast(1), "安装包已就绪，正在唤起系统安装器")
         context.startActivity(intent)
         put("ok", true)
         put("needsPermission", false)
@@ -180,7 +187,20 @@ object AppUpdate {
         put("version", asset.version)
     }
 
-    private fun download(url: String, dest: File) {
+    /**
+     * 推送下载进度到 WebView。
+     * 事件名、字段名与桌面端（src-tauri/src/app_update.rs）完全一致，
+     * 前端 AboutPage 用同一个 app-update-progress 监听，不需要分平台。
+     */
+    private fun progress(downloaded: Long, total: Long, message: String) {
+        val payload = JSONObject().put("phase", "downloading")
+            .put("downloaded", downloaded)
+            .put("total", total)
+            .put("message", message)
+        AnTunBridge.emitEvent("app-update-progress", payload)
+    }
+
+    private fun download(url: String, dest: File, expected: Long) {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 20000
             readTimeout = 60000
@@ -193,8 +213,12 @@ object AppUpdate {
         try {
             val code = conn.responseCode
             if (code !in 200..299) throw IOException("下载失败：HTTP $code")
-            val total = conn.contentLengthLong
+            // 302 跳到 objects.githubusercontent.com 后 Content-Length 有时缺失，
+            // 这时退回清单里 asset.size，进度条才不会因为 total=0 一直空着
+            val total = conn.contentLengthLong.takeIf { it > 0 } ?: expected
             var read = 0L
+            var lastEmit = 0L
+            progress(0, total, "正在下载安装包")
             conn.inputStream.use { input ->
                 dest.outputStream().use { out ->
                     val buf = ByteArray(64 * 1024)
@@ -203,9 +227,16 @@ object AppUpdate {
                         if (n <= 0) break
                         out.write(buf, 0, n)
                         read += n
+                        val now = System.currentTimeMillis()
+                        // 200ms 一次：再快只是在反复 evaluateJavascript，肉眼也看不出差别
+                        if (now - lastEmit >= 200) {
+                            lastEmit = now
+                            progress(read, total, "正在下载安装包")
+                        }
                     }
                 }
             }
+            progress(read, total.coerceAtLeast(read), "下载完成")
             if (total > 0 && read != total) throw IOException("下载不完整：$read/$total 字节")
             Log.i(TAG, "downloaded ${dest.name} ($read bytes)")
         } catch (e: Exception) {

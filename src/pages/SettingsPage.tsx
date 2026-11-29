@@ -476,7 +476,7 @@ export function SettingsPage() {
             <span className="badge badge-green"><Lock size={12} />{t('captureTun')}</span>
           } />
         ) : (
-          <FieldRow title={t('captureMode')} control={
+          <FieldRow stack title={t('captureMode')} control={
             <Segment value={s.captureMode} onChange={(v) => store.setSetting('captureMode', v)}
               options={[{ value: 'proxy', label: t('captureProxy') }, { value: 'tun', label: t('captureTun') }]} />
           } />
@@ -490,7 +490,7 @@ export function SettingsPage() {
         <FieldRow title={t('allowLan')} desc={t('allowLanDesc')} control={
           <Toggle checked={s.allowLan} onChange={(v) => store.setSetting('allowLan', v)} />
         } />
-        <FieldRow title={t('ipFamily')} control={
+        <FieldRow stack title={t('ipFamily')} control={
           <Segment value={s.ipFamily} onChange={(v) => store.setSetting('ipFamily', v)}
             options={[{ value: 'v4', label: 'IPv4' }, { value: 'v6', label: 'IPv6' }, { value: 'dual', label: 'Dual' }]} />
         } />
@@ -501,7 +501,7 @@ export function SettingsPage() {
 
       {/* 路由与分流 */}
       <Card title={<><Route size={16} />{t('cardRouting')}</>}>
-        <FieldRow title={t('proxyMode')} control={
+        <FieldRow stack title={t('proxyMode')} control={
           <Segment value={s.proxyMode} onChange={(v) => store.setSetting('proxyMode', v)}
             options={[
               { value: 'custom', label: t('proxyModeCustom') },
@@ -509,7 +509,7 @@ export function SettingsPage() {
               { value: 'global', label: t('proxyModeGlobal') },
             ]} />
         } />
-        <FieldRow title={t('endpointRank')} control={
+        <FieldRow stack title={t('endpointRank')} control={
           <Segment value={s.endpointRank} onChange={(v) => store.setSetting('endpointRank', v)}
             options={[
               { value: 'ping', label: t('rankPing') },
@@ -517,7 +517,7 @@ export function SettingsPage() {
               { value: 'colo', label: t('rankColo') },
             ]} />
         } />
-        <FieldRow title={t(warpInPlay ? 'protocol' : 'protocolLocked')} desc={warpInPlay ? undefined : t('protoNodeExitHint')} control={
+        <FieldRow stack title={t(warpInPlay ? 'protocol' : 'protocolLocked')} desc={warpInPlay ? undefined : t('protoNodeExitHint')} control={
           <ProtocolPicker
             value={s.proto}
             onChange={(p) => store.setSetting('proto', p)}
@@ -552,7 +552,7 @@ export function SettingsPage() {
 
       {/* DNS 与出口 */}
       <Card title={<><Database size={16} />{t('cardDns')}</>}>
-        <FieldRow title={t('dnsMode')} control={
+        <FieldRow stack title={t('dnsMode')} control={
           <Segment value={s.dnsMode} onChange={(v) => store.setSetting('dnsMode', v)}
             options={[
               { value: 'preset', label: t('dnsPreset') },
@@ -561,7 +561,7 @@ export function SettingsPage() {
             ]} />
         } />
         {s.dnsMode === 'custom' && (
-          <FieldRow title={t('dnsCustom')} control={
+          <FieldRow stack title={t('dnsCustom')} control={
             <input className="input" value={s.dnsCustom} onChange={(e) => store.setSetting('dnsCustom', e.target.value)}
               placeholder="8.8.8.8, 1.1.1.1" style={{ width: 200 }} />
           } />
@@ -591,6 +591,7 @@ export function SettingsPage() {
         {s.psiphon && (
           <>
             <FieldRow
+              stack
               title={t('regionExit')}
               desc={regionChainDisabled ? t('regionChainDisabled') : undefined}
               control={

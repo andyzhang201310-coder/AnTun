@@ -150,6 +150,11 @@ a { color: inherit; text-decoration: none; }
 .field-label { flex: 1; min-width: 0; }
 .field-label .t { font-size: 13px; font-weight: 600; color: var(--text); }
 .field-label .d { font-size: 11px; color: var(--text-3); margin-top: 2px; line-height: 1.4; }
+/* 规则行标题：类型徽标 + 值 + 「内置」徽标。值单行省略，
+   徽标 flex:none，两者不会再互相挤到下一行（手机上由 .rule-row 网格接管成两行） */
+.rule-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.rule-title .badge { flex: none; }
+.rule-title .rule-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .input, .select {
   background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
   border-radius: 10px; padding: 8px 11px; font-size: 13px; outline: none; transition: border-color .2s;
@@ -436,7 +441,14 @@ a { color: inherit; text-decoration: none; }
 .mono { font-family: 'SFMono-Regular', Consolas, monospace; }
 .section-title { font-size: 20px; font-weight: 800; letter-spacing: -.4px; margin: 0; }
 .section-sub { font-size: 12.5px; color: var(--text-3); margin: 4px 0 0; }
-/* 顶栏：标题与副标题同一行，免责声明占副标题原来的第二行 */
+/* 顶栏：标题 + 副标题一行，状态徽标与主题/语言按钮靠右，免责声明永远独占一整行。
+   免责声明以前塞在左侧栏里，手机上被右侧控件挤成 150px 宽，23 个字折成两行。 */
+.topbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 16px;
+  padding: 18px 28px 14px;
+  border-bottom: 1px solid var(--border); background: var(--bg);
+}
+.topbar-left { flex: 1 1 auto; min-width: 0; }
 /* 大标题 20px、副标题 12.5px：按基线对齐会让小字贴在大字底部，
    这里改为按盒子垂直居中，两者共用一条水平中线 */
 .topbar-headline { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
@@ -450,9 +462,12 @@ a { color: inherit; text-decoration: none; }
   border-radius: 50%; background: currentColor; opacity: .55; transform: translateY(-50%);
 }
 .section-notice {
+  flex: 1 1 100%; order: 5;
   font-size: 11.5px; line-height: 1.45; color: var(--text-3);
   margin: 5px 0 0; text-wrap: pretty;
 }
+/* 多行说明的开关行：说明单独占一行（见手机媒体查询里的 grid 版式） */
+.field-row > .d-wide { display: none; }
 .divider { height: 1px; background: var(--border); margin: 4px 0; }
 .fade-in { animation: fade .35s ease both; }
 @keyframes fade { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
@@ -478,7 +493,9 @@ a { color: inherit; text-decoration: none; }
   /* 底部导航横向滑动时不显示滚动条（仍可滑动） */
   .mobile-nav::-webkit-scrollbar { display: none; width: 0; height: 0; }
   .content-scroll { padding: 18px 16px 90px; }
-  header { padding: 14px 16px 12px !important; }
+  /* 手机上不需要页面滚动条：占掉 8dp 宽度，还会在浅色底上留一条灰杠 */
+  .content-scroll { scrollbar-width: none; }
+  .content-scroll::-webkit-scrollbar { width: 0; height: 0; }
   .topbar-controls .segment { padding: 2px; }
   .topbar-controls .segment button { padding: 5px 8px; font-size: 11px; }
   .grid-2, .grid-3 { grid-template-columns: 1fr; }
@@ -771,6 +788,33 @@ html.tv .badge { font-size: 16px; padding: 4px 11px; }
   margin-top: 10px;
 }
 
+/* ============ 应用自更新进度 ============
+   进度条 + 「已下载 / 总量」。总量未知时走不确定态动画，而不是停在 0% 看着像卡死。 */
+.update-progress { margin: 2px 0 10px; }
+.update-progress .test-progress { height: 6px; margin: 0 0 5px; }
+.update-progress .bar-meta {
+  display: flex; align-items: baseline; gap: 8px;
+  font-size: 11px; color: var(--text-3);
+}
+.update-progress .bar-meta .pct { font-weight: 700; color: var(--brand); }
+.test-progress i.indeterminate { width: 38%; animation: indet 1.1s ease-in-out infinite; }
+@keyframes indet {
+  0% { margin-left: -38%; }
+  100% { margin-left: 100%; }
+}
+
+/* Release notes：极简 Markdown 渲染后的排版（标题加粗、列表加点、行内标记只留文本） */
+.release-notes {
+  font-size: 12px; line-height: 1.65;
+  margin: 0 0 10px; max-height: 116px; overflow: auto;
+  scrollbar-width: none;
+}
+.release-notes::-webkit-scrollbar { width: 0; height: 0; }
+.release-notes .note-h { font-weight: 700; color: var(--text-2); margin: 6px 0 2px; }
+.release-notes .note-h:first-child { margin-top: 0; }
+.release-notes .note-li { position: relative; padding-left: 11px; }
+.release-notes .note-li::before { content: '·'; position: absolute; left: 2px; opacity: .7; }
+
 /* ============ 扫码同步弹窗 ============ */
 .scan-mask {
   position: fixed;
@@ -917,9 +961,21 @@ textarea::placeholder {
 
 @media (max-width: 860px) {
   /* 顶栏收一档：标题 20→18，上下内边距 14/12→10/9，给内容区多留出约 12dp */
-  header { padding: 10px 14px 9px !important; }
+  .topbar {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 10px; row-gap: 1px; align-items: center;
+    padding: 10px 14px 9px !important;
+  }
+  .topbar-left { grid-column: 1; grid-row: 1; min-width: 0; }
+  .topbar-controls { grid-column: 2; grid-row: 1; justify-self: end; }
+  .topbar-status { grid-column: 2; grid-row: 2; justify-self: end; font-size: 10px; padding: 2px 8px; }
   .section-title { font-size: 18px; }
-  .section-notice { font-size: 10.5px; line-height: 1.4; margin-top: 3px; }
+  /* 副标题不删：与标题同行，放不下就省略号，绝不换行把标题挤成两行 */
+  .topbar-headline { flex-wrap: nowrap; gap: 8px; }
+  /* 标题不参与收缩：否则副标题一长，标题就被压成「规 / 则」竖排 */
+  .topbar-headline .section-title { flex: none; white-space: nowrap; }
+  .section-sub-inline { display: block; font-size: 10.5px; padding-left: 10px; }
+  .section-notice { grid-column: 1; grid-row: 2; margin: 1px 0 0; font-size: 10.5px; line-height: 1.4; text-wrap: pretty; }
 
   /* 卡片标题：副标题「放不下才换行」而不是「永远换行」。
      flex:0 0 auto 让它不参与收缩——短计数（如日志的「3」）仍跟在标题右侧，
@@ -928,25 +984,56 @@ textarea::placeholder {
   .card-title { flex-wrap: wrap; row-gap: 4px; align-items: flex-start; }
   .card-title .sub { flex: 0 0 auto; max-width: 100%; margin-left: auto; font-size: 11px; line-height: 1.5; }
 
-  /* 首页「已选节点 + WARP 直连 + 扫描端点」这一行：
+  /* 首页「已选节点 + 订阅模式 + 扫描端点」这一行：
      三个元素都设 flex:none 让它们不参与收缩（原来是 flex 默认 shrink=1，
-     「已选节点」被压到单字宽后竖排成「已选节 / 点」，「WARP 直连」同样被劈成两行）；
-     真放不下时整行换行，按钮落到第二行右对齐。 */
-  .home-node-pick-head { flex-wrap: wrap; row-gap: 6px; }
-  .home-node-pick-label { flex: none; white-space: nowrap; }
-  .home-node-pick-head .badge { flex: none; white-space: nowrap; }
-  .home-node-pick-head .btn { flex: none; }
+     「已选节点」被压到单字宽后竖排成「已选节 / 点」，「订阅模式」同样被劈成两行）；
+     再收一档字号与间距，「扫描端点」按钮才能在 362dp 的屏上留在第一行。 */
+  .home-node-pick-head { flex-wrap: nowrap; gap: 6px; }
+  .home-node-pick-label { flex: none; white-space: nowrap; font-size: 12px; }
+  .home-node-pick-head .badge { flex: none; white-space: nowrap; font-size: 10px; padding: 2px 7px; }
+  .home-node-pick-head .btn { flex: none; padding: 6px 9px; font-size: 11.5px; gap: 5px; }
 
-  /* 说明文字多行的开关行：开关/徽标对齐标题首行，不再浮在整段中间 */
-  .field-row.is-multiline { align-items: flex-start; }
-  .field-row.is-multiline > .switch { margin-top: 1px; }
-  .field-row.is-multiline > .badge { margin-top: 2px; }
+  /* 说明文字多行的开关行：标题与开关占第一行，说明整行铺开。
+     原来说明被压在 150px 宽的窄列里，一句话折成 4~8 行、末行只剩一两个字。 */
+  .field-row.is-multiline:not(.is-stacked) {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 12px; row-gap: 3px; align-items: center;
+  }
+  .field-row.is-multiline:not(.is-stacked) .field-label { min-width: 0; }
+  .field-row.is-multiline:not(.is-stacked) .field-label .d { display: none; }
+  .field-row.is-multiline:not(.is-stacked) > .d-wide { display: block; grid-column: 1 / -1; grid-row: 2; }
+  .field-row.is-multiline:not(.is-stacked) > *:not(.field-label):not(.d-wide) {
+    grid-column: 2; grid-row: 1; justify-self: end;
+  }
+
+  /* 控件本身很宽的行（三档分段、协议只读块）：标题独占一行，控件落到第二行铺满。
+     不这么做「代理模式」会被压成「代理 / 模式」，「DNS 预设」会被压成三行。 */
+  .field-row.is-stacked { flex-wrap: wrap; row-gap: 8px; }
+  .field-row.is-stacked .field-label { flex: 1 1 100%; min-width: 0; }
+  /* 控件整体落到第二行并铺满：分段控件、协议只读块、下拉都按整行宽度排 */
+  .field-row.is-stacked > *:not(.field-label) { flex: 1 1 100%; min-width: 0; }
+  .field-row.is-stacked > .segment { flex: 1 1 100%; }
+  .field-row.is-stacked > .segment button { flex: 1 1 0; text-align: center; white-space: nowrap; }
+  .field-row.is-stacked > .proto-select { width: 100%; }
+  .field-row.is-stacked .proto-select { width: 100%; }
+  .field-row.is-stacked .proto-readonly { width: 100%; justify-content: center; }
+
+  /* 规则行：窄屏改成两行——类型 + 值 +「内置」在上，策略 + 删除在下。
+     原来是单行硬挤，只要地址长一点「内置」就被挤到下一行（与类型徽标错位）。 */
+  .rule-row {
+    display: grid; grid-template-columns: 42px minmax(0, 1fr) auto;
+    column-gap: 10px; row-gap: 8px; align-items: center;
+  }
+  .rule-row > .switch { grid-column: 1; grid-row: 1 / 3; align-self: center; }
+  .rule-row > .field-label { grid-column: 2 / 4; grid-row: 1; min-width: 0; }
+  .rule-row > .badge { grid-column: 2; grid-row: 2; justify-self: start; }
+  .rule-row > .btn { grid-column: 3; grid-row: 2; justify-self: end; }
+
+  /* 说明文字尽量不掉单字：balance 只在 2~6 行的短段落生效，长段落自动回落到普通折行 */
+  .field-label .d, .card .muted { text-wrap: balance; }
 }
 
 @media (max-width: 520px) {
-  /* 副标题在这个宽度只剩「一键扫描最优端点并建…」，让位给正文 */
-  .section-sub-inline { display: none; }
-
   /* 节点表格（非 .t 变体，即「缓存端点」那张表）：
      原移动端列宽 1.4fr 1fr .7fr auto 里，操作列只放一个 16px 锁图标却按内容+间隙占位，
      地址列被挤到只能显示「162.159.192…」，端口完全看不到。
@@ -981,9 +1068,13 @@ textarea::placeholder {
 
   /* 多行输入框：8px 内边距在小字号下贴边，单独放宽 */
   textarea.input { padding: 10px 12px; line-height: 1.65; }
+}
 
-  /* 底部导航 8 项等分后每项约 49dp */
-  .mobile-nav { gap: 0; }
+/* 340dp 以下：底部导航每项再收窄一点，仍保留可读宽度与滑动 */
+@media (max-width: 340px) {
+  .mobile-nav { padding-left: 2px; padding-right: 2px; }
+  /* 再窄就放不下「已选节点 + 订阅模式 + 扫描端点」一行了，允许整行换行而不是挤出屏幕 */
+  .home-node-pick-head { flex-wrap: wrap; row-gap: 6px; }
 }
 
 /* 320dp 级窄屏（老机型 / 系统字体放大后的等效宽度）：

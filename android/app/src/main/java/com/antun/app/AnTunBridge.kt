@@ -94,6 +94,7 @@ class AnTunBridge(
 
     fun shutdown() {
         closed = true
+        if (current === this) current = null
         io.shutdownNow()
         main.removeCallbacksAndMessages(null)
     }
@@ -104,6 +105,23 @@ class AnTunBridge(
         is Number, is Boolean -> value.toString()
         is JSONObject, is JSONArray -> value.toString()
         else -> JSONObject.quote(value.toString())
+    }
+
+    companion object {
+        @Volatile
+        private var current: AnTunBridge? = null
+
+        /**
+         * 给不在 UI/桥接线程上的代码（下载线程、内核线程）主动推事件用。
+         * 没有活动桥接（Activity 已销毁）时静默丢弃，不抛异常。
+         */
+        fun emitEvent(name: String, payload: Any?) {
+            current?.emit(name, payload)
+        }
+    }
+
+    init {
+        current = this
     }
 }
 

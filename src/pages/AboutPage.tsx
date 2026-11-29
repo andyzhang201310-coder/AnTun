@@ -10,6 +10,32 @@ const LINKS = [
   { key: 'projectHome', url: 'https://github.com/andyzhang201310-coder/AnTun' },
 ]
 
+/** 行内标记：`**粗体**` 与 `` `代码` `` 只保文本，避免把星号直接显示给用户 */
+const stripInline = (s: string) =>
+  s.replace(/\*\*(.+?)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').replace(/^>\s?/, '')
+
+/**
+ * Release notes 的极简 Markdown 渲染。
+ * GitHub 的 release body 是 Markdown，直接塞进 <div> 会看到「## 本次改动」「**加粗**」这种原始标记，
+ * 手机上尤其难看。这里只认标题 / 列表 / 段落三种结构，行内标记退化为纯文本。
+ */
+function ReleaseNotes({ text }: { text: string }) {
+  const lines = text.split(/\r?\n/)
+  return (
+    <>
+      {lines.map((raw, i) => {
+        const line = raw.trim()
+        if (!line) return null
+        const head = /^#{1,6}\s+(.*)$/.exec(line)
+        if (head) return <div key={i} className="note-h">{stripInline(head[1])}</div>
+        const item = /^[-*+]\s+(.*)$/.exec(line)
+        if (item) return <div key={i} className="note-li">{stripInline(item[1])}</div>
+        return <div key={i}>{stripInline(line)}</div>
+      })}
+    </>
+  )
+}
+
 export function AboutPage() {
   const store = useStore()
   const t = (k: string, vars?: Record<string, string | number>) => tr(k, store.settings.lang, vars)
@@ -107,18 +133,33 @@ export function AboutPage() {
           {!!appUpdate?.size && <span className="muted" style={{ fontSize: 11 }}>{formatBytes(appUpdate.size)}</span>}
         </div>
         {!!appUpdate?.notes && (
-          <div className="muted" style={{ fontSize: 12, lineHeight: 1.6, whiteSpace: 'pre-wrap', marginBottom: 10, maxHeight: 96, overflow: 'auto' }}>
-            {appUpdate.notes}
+          <div className="release-notes muted" title={appUpdate.notes}>
+            <ReleaseNotes text={appUpdate.notes} />
           </div>
         )}
-        {appProgress && (
-          <div className="muted" style={{ fontSize: 11, marginBottom: 8 }}>
-            {appProgress.message}
-            {appProgress.phase === 'downloading' && appProgress.total > 0
-              ? ` ${Math.round((appProgress.downloaded / appProgress.total) * 100)}%`
-              : ''}
-          </div>
-        )}
+        {appProgress && (() => {
+          // 总量未知（清单没带 size / 服务端没给 Content-Length）时走不确定态，
+          // 否则进度条会一直停在 0%，看起来像卡死（实际仍在下载）。
+          const total = appProgress.total || 0
+          const pct = total > 0 ? Math.min(100, Math.round((appProgress.downloaded / total) * 100)) : 0
+          return (
+            <div className="update-progress">
+              <div className="test-progress">
+                <i
+                  className={total > 0 ? '' : 'indeterminate'}
+                  style={total > 0 ? { width: `${Math.max(pct, 2)}%` } : undefined}
+                />
+              </div>
+              <div className="bar-meta">
+                <span className="pct">{total > 0 ? `${pct}%` : '…'}</span>
+                <span>{appProgress.message}</span>
+                {total > 0 && (
+                  <span style={{ marginLeft: 'auto' }}>{formatBytes(appProgress.downloaded)} / {formatBytes(total)}</span>
+                )}
+              </div>
+            </div>
+          )
+        })()}
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           <button className="btn btn-outline btn-sm" disabled={!canUpdate || appBusy !== null}
             onClick={checkAppUpdate}>

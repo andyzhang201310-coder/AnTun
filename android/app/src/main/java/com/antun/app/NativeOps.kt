@@ -252,8 +252,17 @@ object NativeOps {
         "netDiagnose", "adBlockInfo", "appIcon" ->
             throw BridgeUnsupported(pending(method))
 
-        // ── 尚未接入：局域网同步 ────────────────────────────────
-        "syncShareStart", "syncShareStop", "syncShareStatus", "syncFetchUrl" ->
+        // 二维码/局域网链接导入：桌面端「分享」起的是一台临时 HTTP 服务，
+        // WebView 里的 fetch 会被 CORS 拦，必须回到原生 HTTP（同样是 CORS 无关的实现）。
+        // 返回体就是备份 JSON 原文，解析交给前端 applyBackup。
+        "syncFetchUrl" -> {
+            val url = a.optString("url").trim()
+            if (url.isEmpty()) throw IllegalArgumentException("缺少同步链接")
+            NativeHttp.getText(url, 20000)
+        }
+
+        // ── 尚未接入：局域网分享服务端（安卓端只做「接收方」，不开端口）──
+        "syncShareStart", "syncShareStop", "syncShareStatus" ->
             throw BridgeUnsupported(pending(method))
 
         // 内核随包分发，不存在「单独热更新核心」这条路径；整包更新走下面的 AppUpdate

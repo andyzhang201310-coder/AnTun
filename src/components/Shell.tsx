@@ -43,11 +43,9 @@ export function Sidebar() {
     const el = activeNavRef.current
     if (!nav || !el) return
     const left = el.offsetLeft - (nav.clientWidth - el.offsetWidth) / 2
-    try {
-      nav.scrollTo({ left: Math.max(0, left), behavior: 'smooth' })
-    } catch {
-      nav.scrollLeft = Math.max(0, left)
-    }
+    // 直接赋 scrollLeft：WebView 里 scrollTo 的 smooth 行为时常被忽略，
+    // 结果切到「关于」后导航看着还停在起点，用户以为点错了
+    nav.scrollLeft = Math.max(0, left)
   }, [page])
 
   return (
@@ -117,12 +115,12 @@ export function Sidebar() {
         </div>
       </aside>
 
-      {/* 手机底部导航：8 个入口在 360dp 宽的手机上放不下（原来 space-around + minWidth 52
-          会把首尾两个挤到屏幕外），改成「等分但允许收缩到可读宽度 + 横向滑动」 */}
+      {/* 手机底部导航：保留每项 60dp 的舒适宽度（1.9.1 曾压成等分，8 项挤在一起很难点），
+          总宽超屏时横向滑动即可，切页后自动把当前项滚到中间。 */}
       <nav className="mobile-nav" ref={navRef} style={{
         display: 'none', position: 'fixed', bottom: 0, left: 0, right: 0, zIndex: 50,
         background: 'var(--surface)', borderTop: '1px solid var(--border)',
-        padding: '6px 4px calc(6px + env(safe-area-inset-bottom))',
+        padding: '6px 6px calc(6px + env(safe-area-inset-bottom))',
         overflowX: 'auto', overflowY: 'hidden', overscrollBehaviorX: 'contain',
         WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none',
       }}>
@@ -135,10 +133,11 @@ export function Sidebar() {
               onClick={() => setPage(n.id)}
               ref={active ? activeNavRef : undefined}
               style={{
-                // flex 1 1 0 + minWidth 0：8 项在 360~400dp 的手机上直接等分铺满（每项约 45~49dp），
-                // 不再靠横向滚动兜底——之前 1 0 60px 总宽 480dp 超出屏幕，首尾两项各露半截（「页」「关」）。
-                flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3,
-                padding: '4px 0', fontSize: 10.5, fontWeight: 650,
+                // 0 0 60px：宽度固定、不参与压缩。8 项合计 480dp，360dp 屏上放得下 6 项左右，
+                // 其余靠横向滑动（原来 1 1 0 会把每项压到 45dp，图标和文字全挤在一起）。
+                flex: '0 0 auto', width: 60, minWidth: 60, display: 'flex', flexDirection: 'column',
+                alignItems: 'center', gap: 3,
+                padding: '4px 2px', fontSize: 10.5, fontWeight: 650,
                 color: active ? 'var(--brand)' : 'var(--text-3)',
                 whiteSpace: 'nowrap', scrollSnapAlign: 'center',
               }}>
@@ -160,23 +159,22 @@ export function TopBar({ children, title, sub }: {
   const connecting = useStore((s) => s.conn.connecting)
   const t = (k: string) => tr(k, settings.lang)
   return (
-    <header style={{
-      display: 'flex', alignItems: 'center', gap: 16, padding: '18px 28px 14px',
-      borderBottom: '1px solid var(--border)', background: 'var(--bg)',
-    }}>
-      <div style={{ flex: 1, minWidth: 0 }}>
+    <header className="topbar">
+      <div className="topbar-left">
         <div className="topbar-headline">
           <h1 className="section-title">{title}</h1>
           {sub && <span className="section-sub-inline">{sub}</span>}
         </div>
-        <p className="section-notice">{t('notice')}</p>
       </div>
-      <span className={`badge ${connected ? 'badge-green' : 'badge-gray'}`}>
+      <span className={`topbar-status badge ${connected ? 'badge-green' : 'badge-gray'}`}>
         {/* 未连接时统一显示「未连接」：WARP 直连模式下也不再用「直连中」，
             那容易被读成「已经在连」 */}
         <span className="dot" />{t(connected ? 'connected' : connecting ? 'connecting' : 'disconnected')}
       </span>
       <div className="topbar-controls">{children}</div>
+      {/* 免责声明独立成行：手机上它原来被右侧徽标与主题按钮挤在窄列里，
+          23 个字要折成两行（「…使用」/「，禁止售卖！」）。放到整行宽度后一行放得下。 */}
+      <p className="section-notice">{t('notice')}</p>
     </header>
   )
 }

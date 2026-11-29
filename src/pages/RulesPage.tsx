@@ -37,12 +37,18 @@ export function RulesPage() {
         <div className="field-row is-multiline">
           <Toggle checked={settings.adBlock} onChange={(v) => store.setSetting('adBlock', v)} />
           <div className="field-label">
-            <div className="t">{t('adBlockOn')}</div>
+            {/* 开/关状态跟标题同一行：手机上这一行只有「标题 + 开关」两个格子，
+                徽标若单独作为第三列会和开关抢同一个格位叠在一起 */}
+            <div className="t" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              {t('adBlockOn')}
+              <span className={`badge ${settings.adBlock ? 'badge-green' : 'badge-gray'}`}>
+                {t(settings.adBlock ? 'on' : 'off')}
+              </span>
+            </div>
             <div className="d">{t('adBlockDesc')}</div>
           </div>
-          <span className={`badge ${settings.adBlock ? 'badge-green' : 'badge-gray'}`}>
-            {t(settings.adBlock ? 'on' : 'off')}
-          </span>
+          {/* 手机上说明改成整行宽度（窄列里会被折成 4 行），桌面端隐藏这一份 */}
+          <div className="d d-wide" aria-hidden="true">{t('adBlockDesc')}</div>
         </div>
         {adInfo && adInfo.samples.length > 0 && (
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 10 }}>
@@ -91,13 +97,15 @@ export function RulesPage() {
           <Card title={t('ruleList')} sub={`${rules.length} rules`}>
             <div className="stack" style={{ gap: 0 }}>
               {rules.map((r) => (
-                <div key={r.id} className="field-row" style={{ opacity: r.enabled ? 1 : .5 }}>
+                <div key={r.id} className="field-row rule-row" style={{ opacity: r.enabled ? 1 : .5 }}>
                   <Toggle checked={r.enabled} onChange={() => store.toggleRule(r.id)} disabled={r.builtin && r.type === 'MATCH'} />
                   <div className="field-label">
-                    <div className="t mono" style={{ fontSize: 12.5 }}>
-                      <span className="badge badge-gray" style={{ marginRight: 8, fontSize: 10 }}>{r.type}</span>
-                      {r.value || '—'}
-                      {r.builtin && <span className="badge badge-blue" style={{ marginLeft: 8, fontSize: 10 }}>{t('builtin')}</span>}
+                    {/* 类型徽标 + 值 + 「内置」：值单行省略，徽标不参与压缩，
+                        窄屏改由 .rule-row 网格排成两行，不再把「内置」挤到下一行 */}
+                    <div className="t mono rule-title" style={{ fontSize: 12.5 }} title={r.value || undefined}>
+                      <span className="badge badge-gray" style={{ fontSize: 10 }}>{r.type}</span>
+                      <span className="rule-value">{r.value || '—'}</span>
+                      {r.builtin && <span className="badge badge-blue" style={{ fontSize: 10 }}>{t('builtin')}</span>}
                     </div>
                   </div>
                   <span className={`badge ${r.policy === 'WARP' ? 'badge-blue' : r.policy === 'DIRECT' ? 'badge-green' : 'badge-red'}`}>{r.policy}</span>
