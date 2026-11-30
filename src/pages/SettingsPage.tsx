@@ -447,7 +447,7 @@ export function SettingsPage() {
                 onChange={(e) => setSwitchWait(e.target.value)}
                 style={{ width: 80 }}
               />
-              <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{t('autoProbeSecUnit')}</span>
+              <span className="unit" style={{ fontSize: 12, color: 'var(--text-2)' }}>{t('autoProbeSecUnit')}</span>
             </div>
           }
         />
@@ -852,9 +852,12 @@ export function SettingsPage() {
             <button className="btn btn-primary btn-sm" disabled={backupBusy !== null} onClick={() => void doImport()}>
               {backupBusy === 'import' ? t('backupImporting') : t('backupDoImport')}
             </button>
-            <button className="btn btn-outline btn-sm" onClick={() => setScanOpen(true)}>
-              <ScanLine size={14} />{t('scanOpen')}
-            </button>
+            {/* 电视没有摄像头，扫码入口在 TV 上只会打开一个黑框，直接不显示 */}
+            {store.platform !== 'tv' && (
+              <button className="btn btn-outline btn-sm" onClick={() => setScanOpen(true)}>
+                <ScanLine size={14} />{t('scanOpen')}
+              </button>
+            )}
             <button className="btn btn-ghost btn-sm" disabled={backupBusy !== null} onClick={() => void loadFiles()}>
               <FolderOpen size={14} />{t('backupPickFile')}
             </button>

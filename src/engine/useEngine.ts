@@ -696,14 +696,16 @@ export function useEngine() {
       if (!(window as any).AnTunDesktop) initDesktopBridge()
       const ua = navigator.userAgent
       let platform: 'android' | 'windows' | 'tv' | 'web' = 'web'
-      if (/Android/i.test(ua)) platform = /TV|Android TV|SMART-TV/i.test(ua) ? 'tv' : 'android'
+      // 与 App.tsx 保持同一套判定：AnTunTV 标记由原生侧按 Leanback/UI_MODE 追加，最权威
+      if (/AnTunTV/i.test(ua)) platform = 'tv'
+      else if (/Android/i.test(ua)) platform = 'android'
       else if (/Windows/i.test(ua)) platform = 'windows'
       else if (/TV|SmartTV|HbbTV/i.test(ua)) platform = 'tv'
       // 桌面壳环境（Tauri）：平台固定为 windows，并暴露原生能力
       const desk = (window as any).AnTunDesktop
       // Android 的 WebView 桥接提供的是**同一套 AnTunDesktop 能力面**（isDesktop 是
       // "原生能力可用"的标志位），但平台必须保持 android/tv，否则响应式布局会走错分支
-      if (desk?.isDesktop && !/Android/i.test(ua)) platform = 'windows'
+      if (desk?.isDesktop && !/Android|AnTunTV/i.test(ua)) platform = 'windows'
       if (platform === 'web' && tries < 6) {
         tries++
         timer = window.setTimeout(boot, 250)

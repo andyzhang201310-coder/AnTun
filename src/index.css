@@ -576,6 +576,28 @@ html.tv .input, html.tv .select { font-size: 20px; height: 48px; }
 html.tv .connect-sub { font-size: 18px; max-width: 240px; }
 html.tv .muted { font-size: 18px; }
 html.tv .badge { font-size: 16px; padding: 4px 11px; }
+/* 图标按钮和开关在手机上靠手指精确点，34px 够用；电视上必须放成能看清的焦点目标，
+   否则遥控器停在刷新/删除这种小按钮上时，用户根本看不出焦点在哪 */
+html.tv .icon-btn { width: 56px; height: 56px; border-radius: 14px; }
+html.tv .icon-btn svg { width: 26px; height: 26px; }
+html.tv .switch { width: 66px; height: 36px; border-radius: 999px; }
+html.tv .switch::after { width: 28px; height: 28px; top: 4px; left: 4px; }
+html.tv .switch.on::after { transform: translateX(30px); }
+/* 设置页的数值控件宽度是照着桌面字号写死的（select 112 / input 80），
+   电视上字号一放大就只剩半截文字，这里强制放宽 */
+html.tv select.select { min-width: 260px !important; }
+html.tv input[type='number'] { width: 124px !important; }
+html.tv .unit { font-size: 18px !important; }
+/* 订阅列表行：手机上 12.5px 的名字 + 30px 的小图标，电视上要整体放大才看得见 */
+html.tv .sub-row { padding: 12px 16px; gap: 14px; }
+html.tv .sub-name { font-size: 20px; }
+html.tv .sub-row .icon-btn { width: 48px; height: 48px; border-radius: 12px; }
+/* 弹窗与下拉：3 米观看距离下 420px 的卡片等于一张邮票，整体放大并放宽选项行高 */
+html.tv .notice-card { max-width: 860px; padding: 52px; }
+html.tv .notice-card .notice-text { font-size: 24px; line-height: 1.75; padding: 24px; }
+html.tv .scan-card { width: 820px; max-width: 86vw; padding: 28px; }
+html.tv .proto-menu, html.tv .flag-menu { max-height: 520px; }
+html.tv .proto-option, html.tv .flag-option { font-size: 21px; padding: 15px 14px; }
 /* 4K / 超宽视口：再放大一档 */
 @media (min-width: 2400px) {
   html.tv { --stat-label-size: 22px; --stat-value-size: 40px; --stat-sub-size: 19px; }
@@ -912,6 +934,17 @@ html.tv .badge { font-size: 16px; padding: 4px 11px; }
   backdrop-filter: blur(3px);
   animation: fade .16s ease-out;
 }
+/* 首次启动的许可提示：宽度走 CSS，电视端才能在 html.tv 里整体放宽 */
+.notice-card {
+  max-width: 420px;
+  padding: 30px;
+}
+.notice-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.7;
+  padding: 14px;
+}
 .scan-card {
   width: 420px;
   max-width: 100%;
@@ -1012,12 +1045,18 @@ html.tv .badge { font-size: 16px; padding: 4px 11px; }
 
 /* ── TV / 键盘空间导航的焦点环 ────────────────────────────────
    遥控器没有指针，焦点必须"自己看得见"：2px 描边在电视 3 米距离上看不清，
-   所以用 3px + 外扩 3px，再补一圈同色半透明阴影当光晕。 */
+   所以用 3px + 外扩 3px，再补一圈同色半透明阴影当光晕。
+   注意不要在这里设 border-radius：焦点可以落在圆形连接环上，写死圆角会把它压成方框，
+   outline 会自动跟着元素自身的圆角走。 */
 .tv-focus {
   outline: 3px solid var(--brand);
   outline-offset: 3px;
   box-shadow: 0 0 0 7px rgba(91, 110, 245, 0.18);
-  border-radius: 10px;
+}
+html.tv .tv-focus {
+  outline-width: 5px;
+  outline-offset: 4px;
+  box-shadow: 0 0 0 11px rgba(91, 110, 245, 0.22), 0 0 26px 8px rgba(91, 110, 245, 0.32);
 }
 /* 焦点元素自身的 outline 规则（.btn:focus-visible 等）会被上面覆盖，
    这里再兜一层，确保任何控件在 TV 上都有同一种高亮样式 */

@@ -4,6 +4,7 @@ import jsQR from 'jsqr'
 import { Camera, ImagePlus, Loader, RefreshCw, X, AlertCircle, Settings } from 'lucide-react'
 import { tr } from '../i18n'
 import { useStore } from '../store'
+import { useBackHandler } from '../lib/backstack'
 
 /**
  * 二维码扫描弹窗。
@@ -19,6 +20,9 @@ export function QrScanDialog({ onClose, onResult }: {
 }) {
   const { settings } = useStore()
   const t = (k: string, vars?: Record<string, string | number>) => tr(k, settings.lang, vars)
+
+  // 遥控器/物理返回键先关弹窗，别把整个页面退掉
+  useBackHandler(onClose)
 
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -188,7 +192,7 @@ export function QrScanDialog({ onClose, onResult }: {
   // 从而成为 position:fixed 的包含块，弹窗会被定位到整页高度里、滚出视野
   return createPortal(
     <div className="scan-mask" onClick={onClose}>
-      <div className="scan-card" onClick={(e) => e.stopPropagation()}>
+      <div className="scan-card" data-tv-scope="scan" onClick={(e) => e.stopPropagation()}>
         <div className="scan-head">
           <span className="scan-title"><Camera size={15} />{t('scanTitle')}</span>
           <button className="icon-btn" title={t('scanClose')} onClick={onClose}><X size={15} /></button>

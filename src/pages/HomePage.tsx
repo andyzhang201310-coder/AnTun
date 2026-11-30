@@ -387,6 +387,7 @@ export function HomePage() {
             style={{ ['--ring' as any]: `${ringDeg}deg` }}
             onClick={toggleConnect}
             role="button" tabIndex={0}
+            data-tv-primary="connect"
             title={conn.connecting ? t('cancelConnect') : undefined}
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleConnect() } }}
           >

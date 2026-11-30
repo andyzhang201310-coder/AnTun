@@ -12,6 +12,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.util.Log
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -52,9 +54,24 @@ class MainActivity : Activity() {
      */
     private val isTv: Boolean by lazy {
         val ui = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
-        ui?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
-            packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
-            packageManager.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
+        val byMode = ui?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+        val byLeanback = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+        val byTvFeature = packageManager.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
+        /**
+         * 调试开关。
+         *
+         * 真电视三条判据必然命中一条，这个开关只是给「没有 Leanback 声明的模拟器/盒子」
+         * 留一条强制路径，否则没法在 MuMu 上验证遥控器交互：
+         *   adb shell settings put global antun_tv_mode 1
+         *   adb shell settings delete global antun_tv_mode
+         * 生产环境没人会去写这个键，行为与以前完全一致。
+         */
+        val byDebug = runCatching {
+            Settings.Global.getInt(contentResolver, TV_MODE_SETTING, 0) == 1
+        }.getOrDefault(false)
+        val tv = byMode || byLeanback || byTvFeature || byDebug
+        Log.i(TAG, "isTv=$tv (uiMode=$byMode leanback=$byLeanback tvFeature=$byTvFeature debug=$byDebug)")
+        tv
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -65,7 +82,13 @@ class MainActivity : Activity() {
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
 
+        // 电视上系统导航栏是多余的，部分盒子还会在底部压一条半透明条盖住内容
+        if (isTv) enterTvFullscreen()
+
         val root = ViewGroup.LayoutParams.MATCH_PARENT
+        // debug 包开 WebView 调试端口（adb forward tcp:9222 localabstract:webview_devtools_remote_<pid>），
+        // 电视端调遥控焦点全靠它读 DOM 状态；release 包里这段不会编译进去
+        if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
         web = WebView(this)
         val bg = if (isNight) Color.parseColor("#0B0F14") else Color.parseColor("#F7F8FA")
         web.setBackgroundColor(bg)
@@ -97,10 +120,27 @@ class MainActivity : Activity() {
         }
 
         web.webViewClient = object : WebViewClient() {
+            /**
+             * 本地资源一律 `no-store`。
+             *
+             * 前端资源全在 APK 里，走 WebViewAssetLoader 从 assets 读，本来就没有网络开销。
+             * 但 WebView 的 HTTP 缓存是按 URL 记的：`index.html` 的 URL 永远不变，
+             * 覆盖安装后它可能直接命中旧副本，于是新 APK 里装的是新 JS，页面却还在跑上一版
+             * —— 表现为「更新了但界面没变」，而且新版 index.html 引用的 hash 文件名同样存在，
+             * 旧 JS 又不会被删，看起来一切正常，极难排查。关掉缓存成本几乎为零。
+             */
             override fun shouldInterceptRequest(
                 view: WebView,
                 request: WebResourceRequest,
-            ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
+            ): WebResourceResponse? =
+                assetLoader.shouldInterceptRequest(request.url)?.apply {
+                    setResponseHeaders(
+                        (responseHeaders ?: emptyMap()) + mapOf(
+                            "Cache-Control" to "no-store, must-revalidate",
+                            "Pragma" to "no-cache",
+                        )
+                    )
+                }
 
             /** 站外链接（GitHub 等）交给系统浏览器，别把 WebView 变成囚笼 */
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -148,11 +188,27 @@ class MainActivity : Activity() {
 
         // Android 13+ 通知要显式授权，否则隧道的前台服务通知在抽屉里看不到
         // （服务本身照跑，但用户失去了"隧道还在"的唯一视觉凭据，TV 上尤其难判断）
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        // 电视跳过：没有通知抽屉，而部分国产电视的权限对话框遥控器点不到，
+        // 开机就卡在这一屏会让用户以为应用没启动。
+        if (!isTv &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             runCatching { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF) }
         }
+    }
+
+    /** 电视：吃掉系统栏，让 1920 逻辑宽真正铺满面板（overscan 由前端 CSS 负责） */
+    @Suppress("DEPRECATION")
+    private fun enterTvFullscreen() {
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            )
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
@@ -225,5 +281,8 @@ class MainActivity : Activity() {
         const val ASSET_HOST = "appassets.androidplatform.net"
         const val REQ_NOTIF = 1002
         const val REQ_CAMERA = 1003
+        private const val TAG = "AnTun"
+        /** 调试用：settings put global antun_tv_mode 1 可强制电视布局 */
+        private const val TV_MODE_SETTING = "antun_tv_mode"
     }
 }

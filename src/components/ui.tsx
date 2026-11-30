@@ -189,7 +189,7 @@ export function ProtocolSelect({ value, onChange, label, availableLabel = 'ÂèØÁî
       </button>
       {hint && <div className="proto-hint">{hint}</div>}
       {open && !disabled && (
-        <div className="proto-menu" role="listbox">
+        <div className="proto-menu" role="listbox" data-tv-scope="menu">
           {PROTOCOLS.map((p) => (
             <button
               key={p}
@@ -285,7 +285,7 @@ export function FlagSelect({ groups, value, onChange, disabled, empty, lang = 'z
         <ChevronDown size={16} className={`proto-chevron ${open ? 'open' : ''}`} />
       </button>
       {open && !disabled && (
-        <div className="flag-menu" role="listbox">
+        <div className="flag-menu" role="listbox" data-tv-scope="menu">
           {total === 0 && empty && <div className="flag-empty">{empty}</div>}
           {groups.map((g) => (
             <div key={g.label} className="flag-group">
