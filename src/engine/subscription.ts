@@ -213,7 +213,7 @@ function parseSs(rest: string): SubNode | null {
  *  h2/http → h2-opts、xhttp → xhttp-opts(path/host 是同级字段)。
  * 用错字段不会报错，但会静默退化成明文直连式的请求，表现为「能测通却上不了网」。
  */
-function transportOpts(network: string, host: string, path: string): string[] {
+function transportOpts(network: string, host: string, path: string, mode = '', noGrpc = false): string[] {
   const out: string[] = []
   const net = network.toLowerCase()
   if (!net) return out
@@ -231,9 +231,13 @@ function transportOpts(network: string, host: string, path: string): string[] {
     out.push('    grpc-opts:')
     out.push(`      grpc-service-name: ${q(path)}`)
   } else if (net === 'xhttp') {
+    // CF Worker 类服务端：上行默认伪装 application/grpc 会被边缘 403，
+    // packet-up 不依赖全双工，所以 mode / no-grpc-header 必须透传。
     out.push('    xhttp-opts:')
     if (path) out.push(`      path: ${q(path)}`)
     if (host) out.push(`      host: ${q(host)}`)
+    if (mode) out.push(`      mode: ${q(mode)}`)
+    if (noGrpc) out.push('      no-grpc-header: true')
   } else if (net === 'h2' || net === 'http') {
     out.push('    h2-opts:')
     if (path) out.push(`      path: ${q(path)}`)
@@ -243,6 +247,26 @@ function transportOpts(network: string, host: string, path: string): string[] {
     }
   }
   return out
+}
+
+/** extra={"noGRPCHeader":true} 里的布尔开关 */
+function extraFlag(raw: string, key: string): boolean {
+  if (!raw.trim()) return false
+  try {
+    return (JSON.parse(raw) as Record<string, unknown>)?.[key] === true
+  } catch {
+    return false
+  }
+}
+
+/** alpn=h2,http/1.1 → mihomo 列表字段；HTTP/1.1 不能进 ALPN */
+function alpnOpts(raw: string): string[] {
+  const items = raw
+    .split(/[,|]/)
+    .map((s) => s.trim())
+    .filter((s) => s && s.toLowerCase() !== 'http/1.1')
+  if (!items.length) return []
+  return [`    alpn: [${items.map((s) => q(s)).join(', ')}]`]
 }
 
 function parseVmess(rest: string): SubNode | null {
@@ -292,7 +316,23 @@ function parseTrojan(rest: string): SubNode | null {
   if (!hp) return null
   const extra = [`    password: ${q(percentDecode(password))}`, '    udp: true']
   const sni = queryValue(query, 'sni')
-  if (sni) extra.push(`    sni: ${q(sni)}`)
+  const host = queryValue(query, 'host')
+  const path = queryValue(query, 'path')
+  const network = queryValue(query, 'type')
+  const mode = queryValue(query, 'mode')
+  const alpn = queryValue(query, 'alpn')
+  const fp = queryValue(query, 'fp')
+  const noGrpc =
+    extraFlag(queryValue(query, 'extra'), 'noGRPCHeader') ||
+    isOn(queryValue(query, 'noGRPCHeader')) ||
+    isOn(queryValue(query, 'no-grpc-header'))
+  extra.push(...transportOpts(network, host, path, mode, noGrpc))
+  if (sni || host) extra.push(`    sni: ${q(sni || host)}`)
+  extra.push(...alpnOpts(alpn))
+  if (fp) extra.push(`    client-fingerprint: ${q(fp)}`)
+  if (isOn(queryValue(query, 'allowInsecure')) || isOn(queryValue(query, 'insecure'))) {
+    extra.push('    skip-cert-verify: true')
+  }
   return makeNode(percentDecode(fragment), 'trojan', hp.server, hp.port, extra)
 }
 
@@ -314,22 +354,34 @@ function parseVless(rest: string): SubNode | null {
   const path = queryValue(query, 'path')
   const network = queryValue(query, 'type')
   const security = queryValue(query, 'security')
-  extra.push(...transportOpts(network, host, path))
+  const mode = queryValue(query, 'mode')
+  const alpn = queryValue(query, 'alpn')
+  const flow = queryValue(query, 'flow')
+  const noGrpc =
+    extraFlag(queryValue(query, 'extra'), 'noGRPCHeader') ||
+    isOn(queryValue(query, 'noGRPCHeader')) ||
+    isOn(queryValue(query, 'no-grpc-header'))
+  extra.push(...transportOpts(network, host, path, mode, noGrpc))
+  if (flow) extra.push(`    flow: ${q(flow)}`)
   // REALITY：机场常用 security=reality + pbk/sid，少了 reality-opts 会直接握手失败
   const pbk = queryValue(query, 'pbk')
   const sid = queryValue(query, 'sid')
   const fp = queryValue(query, 'fp')
   if (security === 'reality' && pbk) {
     extra.push('    tls: true')
-    if (sni) extra.push(`    servername: ${q(sni)}`)
+    if (sni || host) extra.push(`    servername: ${q(sni || host)}`)
     extra.push('    reality-opts:')
     extra.push(`      public-key: ${q(pbk)}`)
     if (sid) extra.push(`      short-id: ${q(sid)}`)
     extra.push(`    client-fingerprint: ${q(fp || 'chrome')}`)
   } else if (security && security !== 'none') {
     extra.push('    tls: true')
-    if (sni) extra.push(`    servername: ${q(sni)}`)
+    if (sni || host) extra.push(`    servername: ${q(sni || host)}`)
+    extra.push(...alpnOpts(alpn))
     if (fp) extra.push(`    client-fingerprint: ${q(fp)}`)
+    if (isOn(queryValue(query, 'allowInsecure')) || isOn(queryValue(query, 'insecure'))) {
+      extra.push('    skip-cert-verify: true')
+    }
   }
   return makeNode(percentDecode(fragment), 'vless', hp.server, hp.port, extra)
 }

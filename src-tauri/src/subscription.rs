@@ -372,19 +372,13 @@ fn parse_vmess(rest: &str) -> Option<SubNode> {
         "    cipher: auto".to_string(),
         "    udp: true".to_string(),
     ];
-    if !network.is_empty() {
-        extra.push(format!("    network: {}", q(&network)));
-    }
-    if network == "ws" || !path.is_empty() || !host.is_empty() {
-        extra.push("    ws-opts:".to_string());
-        if !path.is_empty() {
-            extra.push(format!("      path: {}", q(&path)));
-        }
-        if !host.is_empty() {
-            extra.push("      headers:".to_string());
-            extra.push(format!("        Host: {}", q(&host)));
-        }
-    }
+    extra.extend(transport_opts(
+        &network,
+        &host,
+        &path,
+        &get("mode"),
+        extra_flag(&get("extra"), "noGRPCHeader"),
+    ));
     if tls == "tls" || tls == "1" || tls == "true" {
         extra.push("    tls: true".to_string());
         if !sni.is_empty() || !host.is_empty() {
@@ -407,8 +401,26 @@ fn parse_trojan(rest: &str) -> Option<SubNode> {
     let (server, port) = host_port(hp)?;
     let mut extra = vec![format!("    password: {}", q(&percent_decode(password))), "    udp: true".to_string()];
     let sni = query_value(query, "sni");
-    if !sni.is_empty() {
-        extra.push(format!("    sni: {}", q(&sni)));
+    let host = query_value(query, "host");
+    let path = query_value(query, "path");
+    let network = query_value(query, "type");
+    let mode = query_value(query, "mode");
+    let fp = query_value(query, "fp");
+    let alpn = query_value(query, "alpn");
+    let no_grpc = extra_flag(&query_value(query, "extra"), "noGRPCHeader")
+        || is_on(&query_value(query, "noGRPCHeader"))
+        || is_on(&query_value(query, "no-grpc-header"));
+    extra.extend(transport_opts(&network, &host, &path, &mode, no_grpc));
+    let sni_value = if sni.is_empty() { host } else { sni };
+    if !sni_value.is_empty() {
+        extra.push(format!("    sni: {}", q(&sni_value)));
+    }
+    extra.extend(alpn_opts(&alpn));
+    if !fp.is_empty() {
+        extra.push(format!("    client-fingerprint: {}", q(&fp)));
+    }
+    if is_on(&query_value(query, "allowInsecure")) || is_on(&query_value(query, "insecure")) {
+        extra.push("    skip-cert-verify: true".to_string());
     }
     Some(make_node(&percent_decode(fragment), "trojan", &server, port, &extra))
 }
@@ -430,23 +442,45 @@ fn parse_vless(rest: &str) -> Option<SubNode> {
     let path = query_value(query, "path");
     let network = query_value(query, "type");
     let security = query_value(query, "security");
-    if !network.is_empty() {
-        extra.push(format!("    network: {}", q(&network)));
+    let mode = query_value(query, "mode");
+    let fp = query_value(query, "fp");
+    let flow = query_value(query, "flow");
+    let alpn = query_value(query, "alpn");
+    let no_grpc = extra_flag(&query_value(query, "extra"), "noGRPCHeader")
+        || is_on(&query_value(query, "noGRPCHeader"))
+        || is_on(&query_value(query, "no-grpc-header"));
+    extra.extend(transport_opts(&network, &host, &path, &mode, no_grpc));
+    if !flow.is_empty() {
+        extra.push(format!("    flow: {}", q(&flow)));
     }
-    if !path.is_empty() || !host.is_empty() {
-        extra.push("    ws-opts:".to_string());
-        if !path.is_empty() {
-            extra.push(format!("      path: {}", q(&path)));
-        }
-        if !host.is_empty() {
-            extra.push("      headers:".to_string());
-            extra.push(format!("        Host: {}", q(&host)));
-        }
-    }
-    if !security.is_empty() && security != "none" {
+    if security.eq_ignore_ascii_case("reality") {
+        let pbk = query_value(query, "pbk");
+        let sid = query_value(query, "sid");
         extra.push("    tls: true".to_string());
-        if !sni.is_empty() {
-            extra.push(format!("    servername: {}", q(&sni)));
+        let sni_value = if sni.is_empty() { host.clone() } else { sni.clone() };
+        if !sni_value.is_empty() {
+            extra.push(format!("    servername: {}", q(&sni_value)));
+        }
+        if !pbk.is_empty() {
+            extra.push("    reality-opts:".to_string());
+            extra.push(format!("      public-key: {}", q(&pbk)));
+            if !sid.is_empty() {
+                extra.push(format!("      short-id: {}", q(&sid)));
+            }
+        }
+        extra.push(format!("    client-fingerprint: {}", q(if fp.is_empty() { "chrome" } else { &fp })));
+    } else if !security.is_empty() && security != "none" {
+        extra.push("    tls: true".to_string());
+        let sni_value = if sni.is_empty() { host.clone() } else { sni.clone() };
+        if !sni_value.is_empty() {
+            extra.push(format!("    servername: {}", q(&sni_value)));
+        }
+        extra.extend(alpn_opts(&alpn));
+        if !fp.is_empty() {
+            extra.push(format!("    client-fingerprint: {}", q(&fp)));
+        }
+        if is_on(&query_value(query, "allowInsecure")) || is_on(&query_value(query, "insecure")) {
+            extra.push("    skip-cert-verify: true".to_string());
         }
     }
     Some(make_node(&percent_decode(fragment), "vless", &server, port, &extra))
@@ -471,7 +505,10 @@ fn list_opt(key: &str, raw: &str) -> Vec<String> {
 }
 
 /// ws / grpc / h2 / xhttp 的传输层字段（与前端 transportOpts 对齐）
-fn transport_opts(network: &str, host: &str, path: &str) -> Vec<String> {
+///
+/// xhttp 的 `mode` / `no-grpc-header` 必须保留：Cloudflare Worker 类服务端
+/// 上行默认伪装成 application/grpc，边缘会直接 403；packet-up 才不依赖全双工。
+fn transport_opts(network: &str, host: &str, path: &str, mode: &str, no_grpc: bool) -> Vec<String> {
     let net = network.to_ascii_lowercase();
     if net.is_empty() {
         return vec![];
@@ -506,6 +543,12 @@ fn transport_opts(network: &str, host: &str, path: &str) -> Vec<String> {
             if !host.is_empty() {
                 out.push(format!("      host: {}", q(host)));
             }
+            if !mode.is_empty() {
+                out.push(format!("      mode: {}", q(mode)));
+            }
+            if no_grpc {
+                out.push("      no-grpc-header: true".into());
+            }
         }
         "h2" | "http" => {
             out.push("    h2-opts:".into());
@@ -520,6 +563,31 @@ fn transport_opts(network: &str, host: &str, path: &str) -> Vec<String> {
         _ => {}
     }
     out
+}
+
+/// 从分享链接的 `extra` JSON 里读 XHTTP 的布尔开关（CFPilot 用 extra={"noGRPCHeader":true}）
+fn extra_flag(raw: &str, key: &str) -> bool {
+    if raw.trim().is_empty() {
+        return false;
+    }
+    serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|v| v.get(key).and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+/// `alpn=h2,http/1.1` → mihomo 的列表字段；HTTP/1.1 不能进 ALPN，过滤掉
+fn alpn_opts(raw: &str) -> Vec<String> {
+    let items: Vec<&str> = raw
+        .split([',', '|'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("http/1.1"))
+        .collect();
+    if items.is_empty() {
+        return vec![];
+    }
+    let rendered: Vec<String> = items.iter().map(|s| q(s)).collect();
+    vec![format!("    alpn: [{}]", rendered.join(", "))]
 }
 
 fn parse_hysteria2(rest: &str) -> Option<SubNode> {
@@ -635,7 +703,9 @@ fn sb_transport(o: &Value) -> Vec<String> {
         host = sb_str(Some(tr), "host");
     }
     let path = if raw == "grpc" { sb_str(Some(tr), "service_name") } else { sb_str(Some(tr), "path") };
-    transport_opts(&net, &host, &path)
+    let mode = sb_str(Some(tr), "mode");
+    let no_grpc = tr.get("no_grpc_header").and_then(Value::as_bool).unwrap_or(false);
+    transport_opts(&net, &host, &path, &mode, no_grpc)
 }
 
 /// sing-box 的 tls 块 → mihomo TLS 字段；sni_key 按出站类型区分（vmess/vless 用 servername）
@@ -972,7 +1042,6 @@ fn parse_subscription(text: &str) -> Result<Vec<SubNode>, String> {
 mod tests {
     use super::*;
     use base64::engine::general_purpose::STANDARD;
-    use base64::Engine as _;
 
     fn links() -> String {
         [
@@ -1018,6 +1087,47 @@ mod tests {
     fn surfaces_airport_json_error() {
         let err = parse_subscription(r#"{"ok":false,"error":"订阅令牌无效"}"#).unwrap_err();
         assert_eq!(err, "订阅令牌无效");
+    }
+
+    #[test]
+    fn parses_cfpilot_xhttp_link() {
+        // CFPilot 生成的 VLESS + XHTTP 链接：CF Worker 要求 packet-up + noGRPCHeader
+        let link = "vless://603b7cb9-f394-486e-b9c6-c505fd7e2482@104.17.0.1:443?encryption=none&security=tls&sni=cf.example.workers.dev&type=xhttp&host=cf.example.workers.dev&path=%2Fxhttp&mode=packet-up&alpn=h2&fp=chrome&extra=%7B%22noGRPCHeader%22%3Atrue%7D#CFPilot%20XHTTP";
+        let nodes = parse_subscription(link).expect("should parse");
+        assert_eq!(nodes.len(), 1);
+        let cfg = &nodes[0].config;
+        assert!(cfg.contains("network: \"xhttp\""), "cfg={cfg}");
+        assert!(cfg.contains("xhttp-opts:"), "cfg={cfg}");
+        assert!(cfg.contains("path: \"/xhttp\""), "cfg={cfg}");
+        assert!(cfg.contains("host: \"cf.example.workers.dev\""), "cfg={cfg}");
+        assert!(cfg.contains("mode: \"packet-up\""), "cfg={cfg}");
+        assert!(cfg.contains("no-grpc-header: true"), "cfg={cfg}");
+        assert!(cfg.contains("alpn: [\"h2\"]"), "cfg={cfg}");
+        assert!(cfg.contains("servername: \"cf.example.workers.dev\""), "cfg={cfg}");
+        assert!(cfg.contains("client-fingerprint: \"chrome\""), "cfg={cfg}");
+        assert!(!cfg.contains("ws-opts:"), "xhttp 不应输出 ws-opts: {cfg}");
+    }
+
+    #[test]
+    fn parses_xhttp_without_extra_flag() {
+        let link = "vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?encryption=none&security=tls&sni=a.example.com&type=xhttp&host=a.example.com&path=%2F&mode=stream-up#plain";
+        let nodes = parse_subscription(link).expect("should parse");
+        let cfg = &nodes[0].config;
+        assert!(cfg.contains("mode: \"stream-up\""), "cfg={cfg}");
+        assert!(!cfg.contains("no-grpc-header"), "未声明时不应写 no-grpc-header: {cfg}");
+    }
+
+    #[test]
+    fn parses_trojan_ws_with_transport() {
+        // CFPilot 的 Trojan 走 WebSocket，之前完全丢了 network/ws-opts
+        let link = "trojan://p%40ss@104.17.0.2:443?security=tls&sni=t.example.workers.dev&type=ws&host=t.example.workers.dev&path=%2Ftrojan&fp=chrome#CFPilot%20Trojan";
+        let nodes = parse_subscription(link).expect("should parse");
+        let cfg = &nodes[0].config;
+        assert!(cfg.contains("network: \"ws\""), "cfg={cfg}");
+        assert!(cfg.contains("ws-opts:"), "cfg={cfg}");
+        assert!(cfg.contains("path: \"/trojan\""), "cfg={cfg}");
+        assert!(cfg.contains("Host: \"t.example.workers.dev\""), "cfg={cfg}");
+        assert!(cfg.contains("sni: \"t.example.workers.dev\""), "cfg={cfg}");
     }
 
     #[test]
