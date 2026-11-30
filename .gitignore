@@ -69,3 +69,8 @@ android/app/src/main/jniLibs/
 
 # 发布产物 / 自更新清单（由 scripts/generate-update-manifest.cjs 生成）
 update.json
+
+# 临时目录：mock 订阅服务、解析器测试 harness、发布清单草稿
+.tmp-sub/
+.tmp-test/
+.tmp-rel/
