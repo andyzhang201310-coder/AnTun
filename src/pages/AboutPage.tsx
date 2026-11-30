@@ -79,8 +79,14 @@ export function AboutPage() {
   useEffect(() => {
     if (!canUpdate) return
     const desk = (window as any).AnTunDesktop
-    desk.appInfo?.().then((info: AppInfo) => setAppVersion(info.version)).catch(() => {})
-    desk.onAppUpdateProgress?.((p: AppUpdateProgress) => setAppProgress(p))
+    /**
+     * 注意 `desk?.` —— 只写 `desk.appInfo?.()` 只保护了 appInfo 本身。
+     * 桌面壳的 UA 里一定有 Android/桌面标记，但桥还没注入时 `desk` 是 undefined，
+     * 这里会直接抛 TypeError，被根部错误边界接住 → 整页变成「界面渲染出错」。
+     * 浏览器里预览、或原生桥初始化稍慢时都会命中。
+     */
+    desk?.appInfo?.().then((info: AppInfo) => setAppVersion(info.version)).catch(() => {})
+    desk?.onAppUpdateProgress?.((p: AppUpdateProgress) => setAppProgress(p))
     // 进页面自动检查一次：Rust 侧已改成 async（spawn_blocking + 直连/镜像并发），
     // 不会再像以前那样把窗口卡成「未响应」
     void runCheck(true)
@@ -139,15 +145,11 @@ export function AboutPage() {
   return (
     <div className="page-wrap fade-in stack">
       <Card title={<><ShieldCheck size={16} />{t('aboutTitle')}</>}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-          <div style={{
-            width: 56, height: 56, borderRadius: 16, display: 'flex', alignItems: 'center', justifyContent: 'center',
-            background: 'linear-gradient(135deg, var(--brand), var(--brand-2))', color: '#fff',
-            boxShadow: '0 8px 24px rgba(91,110,245,.35)',
-          }}><ShieldCheck size={28} /></div>
-          <div>
-            <div style={{ fontSize: 22, fontWeight: 800 }}>AnTun</div>
-            <div className="card-desc">{t('appTagline')}</div>
+        <div className="about-brand">
+          <div className="about-brand-mark"><ShieldCheck size={28} /></div>
+          <div className="about-brand-text">
+            <div className="about-brand-name">AnTun</div>
+            <div className="about-brand-tag">{t('appTagline')}</div>
           </div>
         </div>
       </Card>
@@ -214,7 +216,7 @@ export function AboutPage() {
           </button>
         </div>
         {appMsg && (
-          <div style={{ fontSize: 12, marginTop: 10, color: appMsg.ok ? 'var(--success)' : 'var(--danger)' }}>
+          <div className="msg-line" style={{ marginTop: 10, color: appMsg.ok ? 'var(--success)' : 'var(--danger)' }}>
             {appMsg.text}
           </div>
         )}

@@ -321,7 +321,7 @@ export function ModesPage() {
               onChange={(e) => setSource(e.target.value)}
               placeholder={t('subscriptionPlaceholder')}
               rows={3}
-              style={{ width: '100%', fontFamily: 'monospace', fontSize: 11, resize: 'vertical' }}
+              style={{ width: '100%' }}
             />
             {/* 名称放在导入前：导入后列表里只剩名字，默认取域名往往一长串看不清 */}
             <div className="sub-name-field">
@@ -339,7 +339,7 @@ export function ModesPage() {
                 <Link2 size={14} />{busy ? t('scanning') : t('subscriptionImport')}
               </button>
               {msg && (
-                <span style={{ fontSize: 12, color: msg.ok ? 'var(--success)' : 'var(--danger)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span className="msg-line" style={{ color: msg.ok ? 'var(--success)' : 'var(--danger)', display: 'flex', alignItems: 'center', gap: 6 }}>
                   {msg.ok ? <Check size={13} /> : <AlertCircle size={13} />}{msg.text}
                 </span>
               )}

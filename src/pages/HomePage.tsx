@@ -393,7 +393,7 @@ export function HomePage() {
           >
             <div className="inner">
               <div className="pwr"><Power size={34} strokeWidth={2.3} /></div>
-              <div style={{ marginTop: 14, fontSize: 15, fontWeight: 800 }}>
+              <div className="connect-label" style={{ marginTop: 14 }}>
                 {conn.connected
                   ? t('connected')
                   : cancelling
@@ -501,8 +501,8 @@ export function HomePage() {
               </div>
             )}
             {settings.connMode === 'subscription' && !subNodes.length && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--warn)', fontSize: 11.5 }}>
-                <AlertCircle size={13} />{t('subMissing')}
+              <div className="sub-missing" style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--warn)' }}>
+                <AlertCircle size={13} /><span>{t('subMissing')}</span>
                 <button className="btn btn-ghost btn-sm" onClick={() => store.setPage('modes')}>{t('goImportSub')}</button>
               </div>
             )}
@@ -548,7 +548,7 @@ export function HomePage() {
             hint={nodeExit ? t('protoNodeExitHint') : undefined}
           />
           <div>
-            <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 8 }}>{t('connectOptions')}</div>
+            <div className="connect-options-title" style={{ fontWeight: 700, marginBottom: 8 }}>{t('connectOptions')}</div>
             <Card style={{ padding: '6px 16px' }}>
               <FieldRow title={t('tunMode')}
                 disabled={isAndroid}
@@ -743,16 +743,16 @@ export function HomePage() {
       {/* 实时速率 + 波形 */}
       <Card title={<><Gauge size={16} />{t('throughput')}</>}
         sub={ratePoints.length ? t('rateWindow', { n: ratePoints.length }) : t('rateEmpty')}>
-        <div style={{ display: 'flex', gap: 28, flexWrap: 'wrap', alignItems: 'flex-end', justifyContent: 'space-between' }}>
-          <div style={{ display: 'flex', gap: 32, flexWrap: 'wrap' }}>
-            <div>
+        <div className="rate-row">
+          <div className="rate-cols">
+            <div className="rate-col">
               <div className="muted" style={{ fontSize: 11 }}><ArrowUpRight size={12} style={{ verticalAlign: 'middle' }} /> {t('upRate')}</div>
-              <div className="strong mono" style={{ fontSize: 20, marginTop: 4 }}>{formatRate(upRate)}</div>
+              <div className="strong mono rate-value">{formatRate(upRate)}</div>
               <div className="muted mono" style={{ fontSize: 10, marginTop: 2 }}>{t('cumulative')} {formatBytes(up)}</div>
             </div>
-            <div>
+            <div className="rate-col">
               <div className="muted" style={{ fontSize: 11 }}><ArrowDownRight size={12} style={{ verticalAlign: 'middle' }} /> {t('downRate')}</div>
-              <div className="strong mono" style={{ fontSize: 20, marginTop: 4, color: 'var(--brand)' }}>{formatRate(downRate)}</div>
+              <div className="strong mono rate-value" style={{ color: 'var(--brand)' }}>{formatRate(downRate)}</div>
               <div className="muted mono" style={{ fontSize: 10, marginTop: 2 }}>{t('cumulative')} {formatBytes(down)}</div>
               {rateAvg && <div className="muted mono" style={{ fontSize: 10, marginTop: 2 }} title={t('avg30Hint')}>{t('avg30')} {formatRate(Math.round(rateAvg.down))}</div>}
             </div>

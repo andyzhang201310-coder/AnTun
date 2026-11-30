@@ -13,7 +13,14 @@
  * 不做的事：不接管文本框里的左右键（那是移动光标），不接管 Back（原生已有 __antunBack）。
  */
 
+import { pushBackHandler } from './backstack'
+
 type Dir = 'up' | 'down' | 'left' | 'right'
+
+/** 电视环境：installTvNav 里根据 UA 给 <html> 加 .tv，样式与交互都以它为准 */
+function isTv(): boolean {
+  return document.documentElement.classList.contains('tv')
+}
 
 const SELECTOR = [
   'button',
@@ -137,7 +144,14 @@ function focusTo(el: HTMLElement) {
     ? r.top >= view.top - 4 && r.bottom <= view.bottom + 4
     : r.top >= 0 && r.bottom <= window.innerHeight
   if (!visible) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' })
-  // 同步原生焦点：软键盘、输入框的光标行为都依赖它
+  /**
+   * 同步原生焦点：软键盘、输入框的光标行为都依赖它。
+   *
+   * 但**输入框例外**：Android TV 上 focus() 一个 input 会立刻弹出软键盘，
+   * 电视上键盘占掉半个屏幕 —— 用户只是用方向键从「测速间隔」划过去，还没打算改，
+   * 屏幕就被键盘糊住了。真正的编辑意图由「确定」键表达（activate 里对可编辑元素再 focus）。
+   */
+  if (isEditable(el)) return
   try {
     el.focus({ preventScroll: true })
   } catch {
@@ -195,6 +209,18 @@ function nearest(dir: Dir, onlyVisible = false): HTMLElement | null {
    */
   const vertical = dir === 'up' || dir === 'down'
   const fromRegion = regionOf(alive)
+  /**
+   * 从内容区按「左」→ 直接回到**当前页**那一项。
+   *
+   * 纯几何最近邻只按上下位置挑：焦点停在连接环（页面中部）时按左，
+   * 落点会是菜单里垂直位置最接近的那一项（可能是「收藏」），而菜单现在是
+   * 「焦点到哪一项，右侧就切到哪一页」—— 用户只是想回到菜单，页面却在脚下被换掉了。
+   * 落在当前页对应的那一项上既不会误切页，也顺便告诉用户「你现在在这一页」。
+   */
+  if (dir === 'left' && fromRegion === 'main' && !scope) {
+    const activeNav = document.querySelector<HTMLElement>('.nav-item[data-active="1"]')
+    if (activeNav && activeNav !== alive && usable(activeNav)) return activeNav
+  }
   const sameVertical = (a: string | null, b: string | null) =>
     a === b || (a === 'top' && b === 'main') || (a === 'main' && b === 'top')
   const pool = !fromRegion
@@ -202,26 +228,74 @@ function nearest(dir: Dir, onlyVisible = false): HTMLElement | null {
     : vertical
       ? list.filter((el) => sameVertical(fromRegion, regionOf(el)))
       : list.filter((el) => (fromRegion === 'top' ? true : regionOf(el) !== 'top'))
-  let best: HTMLElement | null = null
-  let bestScore = Number.POSITIVE_INFINITY
-  for (const el of pool) {
-    if (el === alive) continue
-    const r = el.getBoundingClientRect()
-    const dx = r.left + r.width / 2 - cx
-    const dy = r.top + r.height / 2 - cy
-    const primary = dir === 'up' ? -dy : dir === 'down' ? dy : dir === 'left' ? -dx : dx
-    // 1px 容差：同一行/列的相邻元素中心可能完全等高，等于 0 也要算「在该方向上」
-    if (primary <= 1) continue
-    const perp = dir === 'up' || dir === 'down' ? Math.abs(dx) : Math.abs(dy)
-    if (perp > maxPerp) continue
-    const score = primary + perp * 2.2
-    if (score < bestScore) {
-      bestScore = score
-      best = el
+  /** 在给定候选集里按方向打分取最优，容差超限的直接跳过 */
+  const pick = (cands: HTMLElement[], cap: number): HTMLElement | null => {
+    let best: HTMLElement | null = null
+    let bestScore = Number.POSITIVE_INFINITY
+    for (const el of cands) {
+      if (el === alive) continue
+      const r = el.getBoundingClientRect()
+      const dx = r.left + r.width / 2 - cx
+      const dy = r.top + r.height / 2 - cy
+      const primary = dir === 'up' ? -dy : dir === 'down' ? dy : dir === 'left' ? -dx : dx
+      // 1px 容差：同一行/列的相邻元素中心可能完全等高，等于 0 也要算「在该方向上」
+      if (primary <= 1) continue
+      /**
+       * 上下移动的「偏离」按**横向间隙**算，不用中心点距离。
+       *
+       * 导入订阅的地址框是整行宽的控件，中心点在卡片正中；从左边那排分段按钮按下，
+       * 中心点距离有几百像素，被打分算成「斜下方很远的元素」，而同一列窄按钮的
+       * 分数反而更低 —— 结果遥控器永远走不到输入框里，订阅只能靠手指点。
+       * 横向有重叠（间隙 0）就说明「在同一列上」，不该再罚分。
+       */
+      const perp = dir === 'up' || dir === 'down'
+        ? (from
+            ? Math.max(0, Math.max(from.left - r.right, r.left - from.right))
+            : Math.abs(dx))
+        : Math.abs(dy)
+      if (perp > cap) continue
+      const score = primary + perp * 2.2
+      if (score < bestScore) {
+        bestScore = score
+        best = el
+      }
+    }
+    return best
+  }
+  /**
+   * 左右方向：先只认同一条水平带上的控件。
+   *
+   * 表单行普遍是「左边按钮 + 右边下拉」这样两端对齐的，两端中间空着几百像素。
+   * 纯距离打分时，右边那个控件拼不过正下方横跨整行的那一行 —— 从「仅测延迟」
+   * 按右会掉进下面的节点表格里，排序下拉永远够不着。这里先把「纵向有重叠」
+   * （也就是同一行）的候选取出来单独挑一次，挑不到再退回普通规则。
+   */
+  if (!vertical && from) {
+    const sameRow = pool.filter((el) => {
+      if (el === alive) return false
+      const r = el.getBoundingClientRect()
+      const overlap = Math.min(r.bottom, from.bottom) - Math.max(r.top, from.top)
+      return overlap > Math.min(10, r.height * 0.4)
+    })
+    if (sameRow.length) {
+      const hit = pick(sameRow, Number.POSITIVE_INFINITY)
+      if (hit) return hit
     }
   }
-  // 该方向上什么都没有（例如从页面顶部按「上」）：停在原地，别把焦点甩到列表末尾
-  return best
+  const best = pick(pool, maxPerp)
+  if (best) return best
+  /**
+   * 左右方向没找到 → 单独给侧栏一次机会。
+   *
+   * 侧栏是固定在左缘的一列菜单，纵向跨度接近满屏；而左右移动的容差按屏高 22% 取，
+   * 是为了防止「按右飘到顶栏」。可这条容差对侧栏同样生效时，页面往下滚过一屏之后
+   * 按「左」就一个候选都剩不下——用户体感是「遥控器坏了，再也回不到菜单」。
+   * 侧栏在水平方向上只有一个，不存在飘走的问题，这里放开纵向容差。
+   */
+  if (vertical) return null
+  const navPool = list.filter((el) => regionOf(el) === 'nav')
+  if (!navPool.length) return null
+  return pick(navPool, Number.POSITIVE_INFINITY)
 }
 
 function activate(el: HTMLElement) {
@@ -234,7 +308,93 @@ function activate(el: HTMLElement) {
     }
     return
   }
+  /**
+   * 原生 <select> 必须单独处理。
+   *
+   * Android WebView 的下拉列表是系统弹层，只有「真实触摸」才会打开；
+   * 遥控器按「确定」走到这里是脚本合成的 el.click()，系统直接忽略 ——
+   * 体感就是「下拉框怎么按都展不开」（模式页的「默认顺序」、规则页的类型/策略都是这样）。
+   * 所以电视上自己铺一层选项列表，选中后回写 value 并派发 change 事件交给 React。
+   */
+  if (el.tagName === 'SELECT' && isTv()) {
+    openSelectPicker(el as HTMLSelectElement)
+    return
+  }
   el.click()
+}
+
+/* ---------------- 电视端下拉选择器（原生 select 的遥控器替身） ---------------- */
+
+/** 关闭当前打开的选择器（同一时刻只允许一层） */
+let closePicker: (() => void) | null = null
+
+/** 把选项写回原生 select，并触发 React 的 onChange（React 监听的是原生 change 事件） */
+function applySelectValue(sel: HTMLSelectElement, value: string) {
+  const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')
+  if (desc?.set) desc.set.call(sel, value)
+  else sel.value = value
+  sel.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+function openSelectPicker(sel: HTMLSelectElement) {
+  closePicker?.()
+  const options = Array.from(sel.options)
+  if (!options.length) return
+
+  const mask = document.createElement('div')
+  mask.className = 'tv-picker-mask'
+  // 和弹窗/下拉同一套约定：打开期间方向键只在它内部循环
+  mask.setAttribute('data-tv-scope', 'picker')
+
+  const box = document.createElement('div')
+  box.className = 'tv-picker'
+  const title = sel.getAttribute('title') || sel.getAttribute('aria-label') || ''
+  if (title) {
+    const head = document.createElement('div')
+    head.className = 'tv-picker-title'
+    head.textContent = title
+    box.appendChild(head)
+  }
+
+  const list = document.createElement('div')
+  list.className = 'tv-picker-list'
+  let selected: HTMLButtonElement | null = null
+  for (const opt of options) {
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    const current = opt.value === sel.value
+    btn.className = `tv-picker-option${current ? ' selected' : ''}`
+    btn.textContent = opt.textContent || opt.value
+    // 首屏落点：直接停在「当前值」上，用户按一下就能看到自己现在选的是什么
+    if (current) {
+      btn.setAttribute('data-tv-primary', '')
+      selected = btn
+    }
+    btn.addEventListener('click', () => {
+      applySelectValue(sel, opt.value)
+      close()
+    })
+    list.appendChild(btn)
+  }
+  box.appendChild(list)
+  mask.appendChild(box)
+  document.body.appendChild(mask)
+
+  const offBack = pushBackHandler(close)
+
+  function close() {
+    offBack()
+    if (mask.parentNode) mask.parentNode.removeChild(mask)
+    if (closePicker === close) closePicker = null
+  }
+  closePicker = close
+
+  // 焦点交给 watchScope：它会把 highlight 落进新出现的 [data-tv-scope]，
+  // 关闭后再还回触发它的那个 select（这里不要手动 focusTo，会顶掉它的 before 记录）
+  if (!selected) {
+    const first = list.firstElementChild as HTMLElement | null
+    if (first) first.setAttribute('data-tv-primary', '')
+  }
 }
 
 /** D-pad 在不同 WebView 版本里既可能是 key，也可能只有 keyCode，两条都认 */
@@ -264,11 +424,47 @@ function directionOf(e: KeyboardEvent): Dir | null {
 
 function onKeyDown(e: KeyboardEvent) {
   const dir = directionOf(e)
+  /**
+   * 焦点兜底。
+   *
+   * 列表异步刷新（扫描完节点、订阅刷新）会把正在聚焦的那一行卸载掉，React 重建后
+   * `current` 指向的元素已经不在文档里。此时 nearest() 只能拿 lastPoint 硬算，
+   * 一旦那个方向没有邻居，代码只会滚动内容区，焦点永远回不来——用户体感就是
+   * 「遥控器突然失灵，怎么按都没反应」。所以任何方向键/确定键进来先补一个落点。
+   */
+  if (!current || !document.contains(current)) {
+    /**
+     * 焦点在输入框里时不能「兜底」。
+     *
+     * 手指/鼠标点进文本框不会经过方向键导航，`current` 往往是空的；这时按任意字母键，
+     * 兜底会把焦点甩回侧栏第一个按钮，输入框失焦、软键盘被收起 —— 用户体感是
+     * 「打一个字键盘就没了」。这里把输入框本身当作基准点，导航照样有落点，焦点不抢。
+     */
+    const active = document.activeElement as HTMLElement | null
+    if (isEditable(active)) {
+      current = active
+    } else {
+      const recovered = firstFocus()
+      if (recovered) focusTo(recovered)
+    }
+  }
   if (dir) {
     // 光标在输入框里时，左右键属于「移动光标」，不能抢
     if (isEditable(e.target as Element | null) && (dir === 'left' || dir === 'right')) return
     const next = nearest(dir)
     if (!next) {
+      /**
+       * 侧栏按「右」进内容区。
+       *
+       * 有些页面一个可聚焦控件都没有（日志页整页都是不可聚焦的文本行），
+       * 几何上找不到邻居时焦点就被菜单困住了 —— 遥控器怎么按都是停在菜单上。
+       * 这里直接落进内容区（页面自己声明的 data-tv-primary，没有就取第一个控件）。
+       */
+      if (dir === 'right' && regionOf(current) === 'nav') {
+        e.preventDefault()
+        focusPageContent(true)
+        return
+      }
       // 该方向没有可聚焦元素：让内容区滚动半屏，否则用户在列表底部按「下」毫无反应
       const scroller = document.querySelector<HTMLElement>('.content-scroll')
       if (scroller && (dir === 'up' || dir === 'down')) {
@@ -452,10 +648,22 @@ export function installTvNav() {
  *
  * 电视上切页靠侧栏导航，切完焦点还停在侧栏，用户必须按「右」才能进新页面，
  * 十次有八次会以为没切换成功。这里在页面挂载后主动把焦点落到内容区第一个控件。
+ *
+ * 例外：焦点还在侧栏上时不能抢。侧栏现在是「焦点到哪一项，右侧就切到哪一页」，
+ * 用户按上下浏览菜单时会连续触发换页；如果每次换页都把焦点搬进内容区，
+ * 菜单就再也走不动了（按一下往下，人已经被甩到右边）。
+ * force = true 用于「在侧栏按右」：这时候用户明确是要进内容区。
  */
-export function focusPageContent() {
+export function focusPageContent(force = false) {
   if (!/AnTunTV/i.test(navigator.userAgent)) return
   if (activeScope()) return
+  /**
+   * 焦点正好停在「当前页那一项」上时让位：这就是用户在菜单里上下浏览，
+   * 页面是跟着焦点走的，抢走焦点等于把菜单卡住。
+   * 其它情况（返回键切页、焦点落在别的菜单项上）仍然把焦点带进内容区。
+   */
+  if (!force && current && document.contains(current)
+    && current.closest('.desktop-sidebar') && current.hasAttribute('data-active')) return
   const wrap = document.querySelector<HTMLElement>('.content-scroll .page-wrap')
   if (!wrap) return
   const list: HTMLElement[] = []

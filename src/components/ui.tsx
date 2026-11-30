@@ -9,7 +9,7 @@ export function Card({ title, sub, icon, children, className = '', style }: {
 }) {
   return (
     <section className={`card ${className}`} style={style}>
-      {title && <h3 className="card-title">{icon}{title}{sub && <span className="sub">{sub}</span>}</h3>}
+      {title && <h3 className="card-title"><span className="card-title-main">{icon}{title}</span>{sub && <span className="sub">{sub}</span>}</h3>}
       {children}
     </section>
   )

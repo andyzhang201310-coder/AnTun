@@ -168,16 +168,13 @@ export default function App() {
 
       {/* 首次启动许可提示（复刻原版启动须知） */}
       {showNotice && (
-        <div data-tv-scope="notice" style={{
-          position: 'fixed', inset: 0, zIndex: 100, background: 'rgba(15,20,40,.45)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, backdropFilter: 'blur(4px)',
-        }}>
+        <div data-tv-scope="notice" className="notice-mask">
           <div className="card fade-in notice-card" style={{ width: '100%', textAlign: 'center' }}>
             <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 12 }}>
               <BrandMark size={58} />
             </div>
-            <h2 style={{ margin: '0 0 6px', fontSize: 20 }}>AnTun</h2>
-            <div className="muted" style={{ fontSize: 12, marginBottom: 18 }}>{t('appTagline')}</div>
+            <h2 className="notice-title">AnTun</h2>
+            <div className="muted notice-tagline">{t('appTagline')}</div>
             <p className="notice-text" style={{ color: 'var(--text-2)', background: 'var(--surface-2)', borderRadius: 12 }}>
               {t('notice')}
             </p>

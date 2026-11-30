@@ -28,16 +28,12 @@ export function NodesPage() {
   return (
     <div className="page-wrap fade-in stack">
       <Card>
-        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
-          <div style={{
-            display: 'flex', alignItems: 'center', gap: 8, background: 'var(--surface-2)',
-            border: '1px solid var(--border)', borderRadius: 10, padding: '0 12px', flex: 1, minWidth: 180,
-          }}>
+        <div className="node-toolbar">
+          <div className="node-search">
             <Search size={16} className="muted" />
             <input
               value={query} onChange={(e) => setQuery(e.target.value)}
               placeholder={`${t('nodeHost')} / ${t('nodeProto')}`}
-              style={{ background: 'none', border: 'none', outline: 'none', padding: '10px 0', flex: 1, fontSize: 13, color: 'var(--text)' }}
             />
           </div>
           <div className="segment">
@@ -76,11 +72,11 @@ export function NodesPage() {
             </span>
           </div>
         )) : (
-          <div className="muted" style={{ padding: 36, textAlign: 'center', fontSize: 13 }}>
+          <div className="muted node-empty">
             {scanning ? t('scanning') : t('noData')}
           </div>
         )}
-        {pinnedId && <div style={{ marginTop: 12, padding: '10px 14px', background: 'var(--brand-soft)', borderRadius: 10, fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, color: 'var(--brand)', fontWeight: 600 }}>
+        {pinnedId && <div className="node-pinned">
           <Star size={14} fill="var(--brand)" />{t('pinned')}: {endpoints.find((e) => e.id === pinnedId)?.host || '—'} · {t('clickToPin')}
         </div>}
       </Card>

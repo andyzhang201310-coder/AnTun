@@ -84,7 +84,7 @@ const zh: Record<string, string> = {
   modeWarpDesc: '直接建立 Cloudflare WARP 隧道，适合大多数场景。',
   modeSubscriptionDesc: '先连接订阅节点，再让其承载 WARP 隧道；需在下方导入订阅并选一个前置节点。',
   subscriptionImport: '导入订阅',
-  subscriptionPlaceholder: '粘贴订阅地址（Base64 / Clash YAML / sing-box JSON 均可），或直接粘贴 ss:// / vmess:// / trojan:// / vless:// / hysteria2:// 链接',
+  subscriptionPlaceholder: '粘贴订阅地址（Base64 / Clash YAML / sing-box JSON 均可），或直接粘贴 ss://、vmess://、trojan://、vless://、hysteria2:// 等链接',
   subscriptionHint: '支持 Base64（v2rayN/v2rayNG/Shadowrocket/Nekoray）、Clash YAML、sing-box JSON 与常见分享链接',
   subName: '显示名称',
   subNamePlaceholder: '留空则自动用域名',

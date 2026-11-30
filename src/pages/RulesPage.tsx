@@ -39,7 +39,7 @@ export function RulesPage() {
           <div className="field-label">
             {/* 开/关状态跟标题同一行：手机上这一行只有「标题 + 开关」两个格子，
                 徽标若单独作为第三列会和开关抢同一个格位叠在一起 */}
-            <div className="t" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div className="t rule-ad-title">
               {t('adBlockOn')}
               <span className={`badge ${settings.adBlock ? 'badge-green' : 'badge-gray'}`}>
                 {t(settings.adBlock ? 'on' : 'off')}
@@ -53,7 +53,7 @@ export function RulesPage() {
         {adInfo && adInfo.samples.length > 0 && (
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 10 }}>
             {adInfo.samples.map((d) => (
-              <span key={d} className="badge badge-gray mono" style={{ fontSize: 10 }}>{d}</span>
+              <span key={d} className="badge badge-gray mono badge-xs">{d}</span>
             ))}
           </div>
         )}
@@ -74,7 +74,7 @@ export function RulesPage() {
       {settings.proxyMode === 'custom' && (
         <>
           <Card title={<><Plus size={16} />{t('addRule')}</>}>
-            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+            <div className="rule-add-row">
               <select className="select" value={type} onChange={(e) => setType(e.target.value as Rule['type'])}>
                 {TYPES.map((x) => <option key={x} value={x}>{x}</option>)}
               </select>
@@ -105,9 +105,9 @@ export function RulesPage() {
                     <div className="field-label">
                       {/* 类型徽标 + 值 + 「内置」：三者必须同一行，绝不换行 */}
                       <div className="t mono rule-title" title={r.value || undefined}>
-                        <span className="badge badge-gray" style={{ fontSize: 10 }}>{r.type}</span>
+                        <span className="badge badge-gray badge-xs">{r.type}</span>
                         <span className="rule-value">{r.value || '—'}</span>
-                        {r.builtin && <span className="badge badge-blue" style={{ fontSize: 10 }}>{t('builtin')}</span>}
+                        {r.builtin && <span className="badge badge-blue badge-xs">{t('builtin')}</span>}
                       </div>
                     </div>
                     <span className={`badge ${r.policy === 'WARP' ? 'badge-blue' : r.policy === 'DIRECT' ? 'badge-green' : 'badge-red'}`}>{r.policy}</span>

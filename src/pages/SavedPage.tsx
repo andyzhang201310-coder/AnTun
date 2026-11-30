@@ -278,10 +278,10 @@ export function SavedPage() {
         {savedNodes.length === 0 ? (
           <div className="saved-empty">
             <Star size={26} className="muted" />
-            <div style={{ fontSize: 12.5, lineHeight: 1.7 }}>{t('savedEmpty')}</div>
+            <div className="saved-empty-text" style={{ lineHeight: 1.7 }}>{t('savedEmpty')}</div>
           </div>
         ) : list.length === 0 ? (
-          <div className="saved-empty"><div style={{ fontSize: 12.5 }}>{t('savedNoMatch')}</div></div>
+          <div className="saved-empty"><div className="saved-empty-text">{t('savedNoMatch')}</div></div>
         ) : (
           <>
             {/* 手机上七列放不进 362dp：整表改成横向滚动，列宽按内容撑开，

@@ -459,7 +459,7 @@ export function SettingsPage() {
           >
             <Activity size={14} />{probeBusy ? t('testing') : t('autoProbeNow')}
           </button>
-          {probeMsg && <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{probeMsg}</span>}
+          {probeMsg && <span className="msg-line" style={{ color: 'var(--text-2)' }}>{probeMsg}</span>}
         </div>
       </Card>
 
@@ -500,14 +500,14 @@ export function SettingsPage() {
             onChange={(e) => setWarpText(e.target.value)}
             placeholder={t('warpKeyPlaceholder')}
             rows={5}
-            style={{ width: '100%', fontFamily: 'monospace', fontSize: 11, resize: 'vertical' }}
+            style={{ width: '100%' }}
           />
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 10 }}>
             <button className="btn btn-primary" onClick={importWarp} disabled={!warpText.trim()}>
               <KeyRound size={14} />{t('importAccount')}
             </button>
             {warpMsg && (
-              <span style={{ fontSize: 12, color: warpMsg.ok ? 'var(--success)' : 'var(--danger)' }}>
+              <span className="msg-line" style={{ color: warpMsg.ok ? 'var(--success)' : 'var(--danger)' }}>
                 {warpMsg.text}
               </span>
             )}
@@ -549,7 +549,7 @@ export function SettingsPage() {
           )
         })}
         {coreMsg && (
-          <div style={{ fontSize: 12, marginTop: 10, color: coreMsg.ok ? 'var(--success)' : 'var(--danger)' }}>
+          <div className="msg-line" style={{ marginTop: 10, color: coreMsg.ok ? 'var(--success)' : 'var(--danger)' }}>
             {coreMsg.text}
           </div>
         )}
@@ -696,7 +696,7 @@ export function SettingsPage() {
               }
             />
             {regionMsg && (
-              <div style={{ fontSize: 12, marginTop: 4, color: regionMsg.ok ? 'var(--success)' : 'var(--danger)' }}>
+              <div className="msg-line" style={{ marginTop: 4, color: regionMsg.ok ? 'var(--success)' : 'var(--danger)' }}>
                 {regionMsg.text}
               </div>
             )}
@@ -741,13 +741,13 @@ export function SettingsPage() {
             {diag.items.length > 0 && (
               <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
                 {diag.items.map((it) => (
-                  <div key={it.name} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
+                  <div key={it.name} className="diag-item" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <span style={{
                       width: 7, height: 7, borderRadius: 99, flex: 'none',
                       background: it.ok ? 'var(--success)' : 'var(--danger)',
                     }} />
-                    <span style={{ fontWeight: 600, minWidth: 96 }}>{it.name}</span>
-                    <span className="muted" style={{ fontSize: 11.5 }}>{it.detail}</span>
+                    <span className="diag-name">{it.name}</span>
+                    <span className="muted">{it.detail}</span>
                   </div>
                 ))}
               </div>

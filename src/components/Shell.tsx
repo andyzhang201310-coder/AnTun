@@ -55,11 +55,11 @@ export function Sidebar() {
         width: 'var(--sidebar-w)', flex: 'none', display: 'flex', flexDirection: 'column',
         background: 'var(--surface)', borderRight: '1px solid var(--border)', padding: '22px 14px',
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 11, padding: '0 10px 22px' }}>
+        <div className="side-brand">
           <BrandMark size={38} />
-          <div>
-            <div style={{ fontSize: 19, fontWeight: 800, letterSpacing: '-.5px' }}>{t('appName')}</div>
-            <div className="muted" style={{ fontSize: 10, marginTop: 1 }}>{t('appTagline')}</div>
+          <div className="side-brand-text">
+            <div className="side-brand-name">{t('appName')}</div>
+            <div className="side-brand-tag">{t('appTagline')}</div>
           </div>
         </div>
 
@@ -71,9 +71,22 @@ export function Sidebar() {
               <button
                 key={n.id}
                 className="nav-item"
+                data-active={active ? '1' : undefined}
                 onClick={() => setPage(n.id)}
+                /**
+                 * 电视端「焦点即切页」。
+                 *
+                 * 遥控器把焦点从一项移到另一项时就已经表达了「我要看这页」，
+                 * 再要求按一次「确定」等于让人多按一下才知道切没切。
+                 * 只在电视上启用：桌面端的 Tab 键浏览不应该顺手改页面。
+                 * 换页后 tvnav 的 focusPageContent 会识别「焦点在侧栏」而不再抢焦点，
+                 * 所以按住上下键可以一路浏览菜单。
+                 */
+                onFocus={() => {
+                  if (document.documentElement.classList.contains('tv')) setPage(n.id)
+                }}
                 style={{
-                  display: 'flex', alignItems: 'center', gap: 12, padding: '12px 14px', borderRadius: 12,
+                  display: 'flex', alignItems: 'center', padding: '12px 14px', borderRadius: 12,
                   fontSize: 14, fontWeight: 650, textAlign: 'left', transition: 'all .2s',
                   background: active ? 'var(--brand-soft)' : 'transparent',
                   color: active ? 'var(--brand)' : 'var(--text-2)',
@@ -91,24 +104,17 @@ export function Sidebar() {
           borderTop: '1px solid var(--border)', paddingTop: 14, marginTop: 8,
           display: 'flex', flexDirection: 'column', gap: 10,
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0 8px', fontSize: 11.5 }} className="muted">
+          <div className="side-meta muted">
             <PlatformIcon p={platform} />
             <span>{t('platform')}: {platform.toUpperCase()}</span>
           </div>
-          <div style={{
-            display: 'flex', alignItems: 'center', gap: 9, padding: '10px 12px', borderRadius: 12,
-            background: connected ? 'var(--success-soft)' : 'var(--surface-2)',
-            color: connected ? 'var(--success)' : 'var(--text-3)', fontSize: 12, fontWeight: 700,
-          }}>
+          <div className={`side-conn${connected ? ' on' : ''}`}>
             {connected ? <Wifi size={15} /> : <WifiOff size={15} />}
             {t(connected ? 'connected' : 'disconnected')}
             {connected && <span className="dot" style={{ marginLeft: 'auto', animation: 'pulse 1.5s infinite' }} />}
           </div>
           {/* 左下角版本号：与 package.json / 安装包保持一致 */}
-          <div className="muted mono" style={{
-            display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
-            padding: '0 8px', fontSize: 10.5, letterSpacing: '.2px',
-          }}>
+          <div className="side-ver muted mono">
             <span>AnTun</span>
             <span title={`${t('version')} ${APP_VERSION}`}>v{APP_VERSION}</span>
           </div>

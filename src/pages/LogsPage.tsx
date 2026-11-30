@@ -24,7 +24,7 @@ export function LogsPage() {
   return (
     <div className="page-wrap fade-in stack">
       <Card>
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        <div className="log-toolbar">
           <div className="segment">
             {([
               { v: 'runtime', k: 'tabRuntime' },

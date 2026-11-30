@@ -59,6 +59,10 @@
 
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
+/* 外壳自己管滚动（.content-scroll），文档层永远不滚。
+   索尼 ATV3 的 Chromium 74 上实测：不锁死时，手指在内容区上滑会把整页
+   （含侧栏、顶栏）一起卷上去，侧栏品牌和版本号被卷出屏幕、再滑回来才对。 */
+html, body { overflow: hidden; overscroll-behavior: none; }
 body {
   font-family: var(--font);
   background: var(--bg);
@@ -75,10 +79,50 @@ a { color: inherit; text-decoration: none; }
 ::-webkit-scrollbar-track { background: transparent; }
 
 /* ============ 布局原子 ============ */
-.app-shell { display: flex; height: 100vh; height: 100dvh; overflow: hidden; background: var(--bg); }
-.main-area { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.content-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 24px 28px 48px; }
+/* 外壳高度。**不能**写成 `height:100vh; height:100dvh`：
+   CSS 压缩器会把两行合并成只剩 `100dvh`，而索尼 ATV3 的 WebView 是 Chromium 66，
+   直接丢弃这条声明 → 外壳高度变成 auto（实测 2692px），内容区失去滚动高度，
+   整页只能靠文档滚动，侧栏/顶栏跟着卷走。放到自定义属性里，旧内核走 100vh（=1080，实测正确），
+   支持 dvh 的新内核再升级；@supports 不会被压缩器合并掉。 */
+:root { --app-h: 100vh; }
+@supports (height: 100dvh) { :root { --app-h: 100dvh; } }
+.app-shell { display: flex; height: var(--app-h); overflow: hidden; background: var(--bg); }
+.main-area { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.content-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 28px 48px; }
 .page-wrap { max-width: 1080px; margin: 0 auto; width: 100%; }
+
+/* 侧栏品牌区：标题与 slogan 各自成类，电视端才能把主次重新排对
+   （原来 slogan 用 .muted，被 html.tv 统一放大到 26px，比 19px 的标题还大） */
+.side-brand { display: flex; align-items: center; gap: 11px; padding: 0 10px 22px; }
+.side-brand-text { min-width: 0; }
+.side-brand-name { font-size: 19px; font-weight: 800; letter-spacing: -.5px; }
+.side-brand-tag { font-size: 10px; margin-top: 1px; color: var(--text-3); line-height: 1.35; }
+
+/* 侧栏导航项：图标与文字的间距写在类里，电视端才能用 margin 兜底（老 WebView 不支持 flex gap） */
+.nav-item { gap: 12px; }
+
+/* 侧栏底部：平台标识 / 连接状态 / 版本号。原来是内联样式，电视上没法放大 */
+.side-meta { display: flex; align-items: center; gap: 8px; padding: 0 8px; font-size: 11.5px; }
+.side-conn {
+  display: flex; align-items: center; gap: 9px; padding: 10px 12px; border-radius: 12px;
+  background: var(--surface-2); color: var(--text-3); font-size: 12px; font-weight: 700;
+}
+.side-conn.on { background: var(--success-soft); color: var(--success); }
+.side-ver {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 0 8px; font-size: 10.5px; letter-spacing: .2px;
+}
+
+/* 关于页品牌块：与侧栏同理，标题不能被 slogan 的放大规则压过去 */
+.about-brand { display: flex; align-items: center; gap: 16px; }
+.about-brand-mark {
+  width: 56px; height: 56px; border-radius: 16px; flex: none;
+  display: flex; align-items: center; justify-content: center;
+  background: linear-gradient(135deg, var(--brand), var(--brand-2)); color: #fff;
+  box-shadow: 0 8px 24px rgba(91,110,245,.35);
+}
+.about-brand-name { font-size: 22px; font-weight: 800; }
+.about-brand-tag { font-size: 12.5px; color: var(--text-3); margin-top: 2px; }
 
 /* ============ 卡片 ============ */
 .card {
@@ -89,6 +133,9 @@ a { color: inherit; text-decoration: none; }
   padding: 20px;
 }
 .card-title { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; color: var(--text); margin: 0 0 16px; }
+/* 标题整体（图标 + 文字）作为一个不参与收缩的单元：副标题太长时整行让位，
+   而不是把标题文字本身挤成竖排。 */
+.card-title-main { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 /* 卡片副标题与卡片内说明统一到同一档：12px / --text-3 / 1.55。
    以前 11px、11.5px、12.5px 混着用，同一屏里几种描述文字大小不一。 */
 .card-title .sub { font-size: 12px; font-weight: 500; color: var(--text-3); margin-left: auto; line-height: 1.55; }
@@ -121,6 +168,10 @@ a { color: inherit; text-decoration: none; }
   display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px;
   border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: .2px;
 }
+/* 规则类型徽标等更小一号的徽标：字号挂类，电视端才有得放大 */
+.badge-xs { font-size: 10px; padding: 3px 8px; }
+/* 各处操作结果/状态提示行（更新结果、WARP 凭证、内核、区域检测） */
+.msg-line { font-size: 12px; line-height: 1.55; }
 .badge-green { background: var(--success-soft); color: var(--success); }
 .badge-orange { background: var(--warn-soft); color: var(--warn); }
 .badge-red { background: var(--danger-soft); color: var(--danger); }
@@ -167,6 +218,9 @@ a { color: inherit; text-decoration: none; }
 .field-label .d { font-size: 12px; color: var(--text-3); margin-top: 3px; line-height: 1.55; }
 /* 规则行标题：类型徽标 + 值 + 「内置」徽标。值单行省略，
    徽标 flex:none，两者不会再互相挤到下一行（手机上由 .rule-row 网格接管成两行） */
+.rule-ad-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rule-add-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.log-toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .rule-title { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11.5px; }
 .rule-title .badge { flex: none; }
 .rule-title .rule-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; letter-spacing: -.1px; }
@@ -221,6 +275,11 @@ a { color: inherit; text-decoration: none; }
   color: var(--text-3); font-size: 11px; font-weight: 700; white-space: nowrap;
 }
 .proto-hint { font-size: 12px; line-height: 1.55; color: var(--text-3); margin-top: 7px; }
+/* 首页右栏「连接选项」小标题、实时速率数值：字号挂类而不是内联，
+   电视端 html.tv 才能整体放大（内联样式没加 !important 就压不住）。 */
+.connect-options-title { font-size: 13px; }
+.rate-value { font-size: 20px; margin-top: 4px; }
+.sub-missing { font-size: 11.5px; }
 /* 设置页里降级为只读的协议项：与可点的分段控件同高，避免整行跳动 */
 .proto-readonly {
   display: inline-flex; align-items: center; gap: 8px;
@@ -386,6 +445,8 @@ a { color: inherit; text-decoration: none; }
 
 /* ============ 速率波形图例 ============ */
 .rate-legend { display: flex; gap: 14px; align-items: center; font-size: 11px; color: var(--text-3); }
+.rate-row { display: flex; gap: 28px; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; }
+.rate-cols { display: flex; gap: 32px; flex-wrap: wrap; }
 .rate-legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
 
 /* ============ 连接圆环 ============ */
@@ -401,6 +462,9 @@ a { color: inherit; text-decoration: none; }
   box-shadow: inset 0 2px 12px rgba(24,39,75,.05);
 }
 .connect-ring .inner { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; }
+/* 圆环里的主标签（连接 / 已连接 / 取消中）。字号放这里而不是内联，
+   电视上才能跟着圆环一起放大 */
+.connect-label { font-size: 15px; font-weight: 800; }
 /* 圆环内副标题：文字必须留在圈内（英文文案比中文长），超宽时省略而不是溢出。
    字号放这里而不是内联，窄屏才能跟着圆环一起缩小 */
 .connect-sub {
@@ -435,6 +499,22 @@ a { color: inherit; text-decoration: none; }
 }
 
 /* ============ 表格 / 列表 ============ */
+/* 节点页工具栏：搜索框 + 协议筛选 + 扫描按钮。原来是内联样式，电视上没法跟着放大 */
+.node-toolbar { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.node-search {
+  display: flex; align-items: center; gap: 8px; flex: 1; min-width: 180px;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 0 12px;
+}
+.node-search input {
+  flex: 1; min-width: 0; background: none; border: none; outline: none;
+  padding: 10px 0; font-size: 13px; color: var(--text);
+}
+.node-empty { padding: 36px; text-align: center; font-size: 13px; }
+.node-pinned {
+  margin-top: 12px; padding: 10px 14px; border-radius: 10px; font-size: 12px; font-weight: 600;
+  display: flex; align-items: center; gap: 8px;
+  background: var(--brand-soft); color: var(--brand);
+}
 .node-row {
   display: grid; grid-template-columns: 1.6fr 1fr .8fr .7fr auto; align-items: center; gap: 12px;
   padding: 12px 14px; border-radius: 12px; transition: background .2s; cursor: pointer;
@@ -451,6 +531,9 @@ a { color: inherit; text-decoration: none; }
 .log-line { font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace; font-size: 12px; line-height: 1.65; padding: 2px 0; display: flex; gap: 10px; }
 .log-time { color: var(--text-3); flex: none; }
 .log-tag { font-weight: 700; flex: none; width: 42px; }
+/* 诊断结果逐项行：桌面 12px，电视端在 html.tv 里放大 */
+.diag-item { font-size: 12px; }
+.diag-name { font-weight: 600; min-width: 96px; }
 
 /* ============ 通用 ============ */
 .muted { color: var(--text-3); }
@@ -465,7 +548,10 @@ a { color: inherit; text-decoration: none; }
   padding: 18px 28px 14px;
   border-bottom: 1px solid var(--border); background: var(--bg);
 }
-.topbar-left { flex: 1 1 auto; min-width: 0; }
+/* basis 0：标题区不再用「内容宽度」去占位。原来的 1 1 auto 在英文长副标题下
+   会把右侧状态徽标和主题/语言按钮挤到第二行（电视端 1920 宽也会发生），
+   换成 0 后左列只吃掉剩余空间，副标题按可用宽度省略 */
+.topbar-left { flex: 1 1 0; min-width: 0; }
 /* 大标题 20px、副标题 12.5px：按基线对齐会让小字贴在大字底部，
    这里改为按盒子垂直居中，两者共用一条水平中线 */
 .topbar-headline { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
@@ -546,78 +632,331 @@ a { color: inherit; text-decoration: none; }
   .node-row .cell, .table-head, .field-label .t, .field-label .d, .btn { font-size: 15px; }
 }
 
+/* 侧栏导航区允许自身滚动。
+   电视端导航项放大后 8 项合计约 720px，加上品牌区和底部平台/版本，总高会超过
+   1080 之外的小视口；nav 是 flex:1 但不设 min-height:0 时浏览器不会让它收缩，
+   结果是把底部那几行顶出可视区（版本号直接消失）。 */
+/* 侧栏钉死为视口高度。
+   它原来是 flex 行里的 stretch 项：只要整行被内容撑高（设置页内容有 1600px 以上），
+   这一列就跟着变高，底部的「平台 / 连接状态 / 版本」被推到屏幕之外。
+   真机（Sony ATV3，1920×1080，CSS 视口 1:1）实测底部整块不可见；模拟器同尺寸下却正常，
+   所以不能只靠 flex 分配。这里显式给 100vh，再让导航区自己滚动。 */
+.desktop-sidebar { height: 100vh; overflow: hidden; }
+/* 导航区左右留出 12px：它一旦变成滚动容器（overflow-y:auto 会让 overflow-x 一起变成
+   裁剪），导航项又是整行宽，焦点环外扩的部分就会被切掉 —— 表现为侧栏上的焦点环
+   只剩上下两条边。留白 + 把环收到 11px，刚好能完整画在里面。 */
+.desktop-sidebar > nav {
+  min-height: 0; padding: 0 12px; overflow-y: auto; overflow-x: hidden;
+  scrollbar-width: none;
+}
+.desktop-sidebar > nav::-webkit-scrollbar { display: none; }
+
 /* ============ TV 遥控器：按沙发观看距离整体放大 ============
    TV 的 CSS 视口由 src/lib/tvnav.ts 锁到 1920（1080p 面板 1:1），
    所以这里的 px 基本等于物理像素：正文 22px ≈ 屏高 2%，3 米外可读；
    桌面/手机不会命中 html.tv，完全不受影响。 */
 html.tv {
-  --stat-label-size: 19px;
-  --stat-value-size: 34px;
-  --stat-sub-size: 17px;
-  --sidebar-w: 300px;
+  /* 电视上的 CSS 视口是 1920×1080（WebView 把 viewport 锁到 1920），1 CSS px = 1 物理像素。
+     3 米观看距离下正文至少要占屏高 2.5%~3%，所以这里统一按桌面/手机口径的 1.4 倍取值；
+     之前按 960px 视口设计的字号（nav 22 / 标题 44）放到真电视上只有屏高 2%，实测偏小。 */
+  --stat-label-size: 26px;
+  --stat-value-size: 48px;
+  --stat-sub-size: 24px;
+  --sidebar-w: 400px;
 }
-html.tv .content-scroll { padding: 40px 64px 96px; }
-html.tv .page-wrap { max-width: 1560px; }
-html.tv header { padding: 26px 64px 20px !important; }
-html.tv .card { padding: 28px; }
-html.tv .card-title { font-size: 26px; margin-bottom: 18px; }
-html.tv .card-title .sub { font-size: 18px; }
-html.tv .section-title { font-size: 44px; }
-html.tv .section-sub, html.tv .section-sub-inline { font-size: 21px; }
-html.tv .section-notice { font-size: 18px; line-height: 1.55; }
-html.tv .btn { font-size: 21px; padding: 15px 26px; border-radius: 14px; }
-html.tv .btn-sm { font-size: 18px; padding: 11px 16px; }
-html.tv .nav-item { font-size: 22px !important; padding: 18px 18px !important; border-radius: 14px; }
-html.tv .node-row .cell { font-size: 21px; }
-html.tv .table-head { font-size: 17px; }
-html.tv .field-label .t { font-size: 22px; }
-html.tv .field-label .d { font-size: 17px; }
-html.tv .input, html.tv .select { font-size: 20px; height: 48px; }
-html.tv .connect-sub { font-size: 18px; max-width: 240px; }
-html.tv .muted { font-size: 18px; }
-html.tv .badge { font-size: 16px; padding: 4px 11px; }
+/* ---------- 图标配比 ----------
+   lucide 图标的尺寸写在 JSX 的 size={12..19} 里，放到电视机上只有屏高 0.7%~1%，
+   和 26~30px 的文字摆在一起明显头轻脚重（导航栏、卡片标题、按钮、表格尤其刺眼）。
+   这里按「正文 26px → 图标 26px」统一抬一档：lucide 自己带 .lucide 类，所以一条
+   全局规则就能覆盖绝大多数场景，再让后面更具体的选择器按场景覆盖
+   （导航 32 / 卡片标题 28 / icon-btn 30 / 品牌 40/48 / 连接环主按钮 50）。
+   注意：图表的 <svg> 和 BrandMark 不带 .lucide，不受影响。 */
+html.tv svg.lucide { width: 26px; height: 26px; flex: none; }
+html.tv .content-scroll { padding: 48px 72px 110px; }
+html.tv .page-wrap { max-width: 1620px; }
+html.tv header { padding: 32px 72px 24px !important; }
+html.tv .card { padding: 34px; }
+html.tv .card-title { font-size: 36px; margin-bottom: 22px; flex-wrap: wrap; row-gap: 8px; align-items: flex-start; }
+html.tv .card-title-main { flex: 0 0 auto; }
+html.tv .card-title .sub { font-size: 26px; flex: 0 0 auto; max-width: 100%; margin-left: auto; }
+html.tv .card-desc { font-size: 27px; }
+html.tv .card-title > svg, html.tv .card-title-main > svg { width: 28px; height: 28px; }
+/* gap 在 Chromium 66 上无效（Chrome 84 才支持 flex gap），必须用 margin 补 */
+html.tv .about-brand { gap: 0; }
+html.tv .about-brand-text { margin-left: 26px; }
+html.tv .about-brand-mark { width: 78px; height: 78px; border-radius: 20px; }
+html.tv .about-brand-mark svg { width: 40px; height: 40px; }
+html.tv .about-brand-name { font-size: 38px; }
+html.tv .about-brand-tag { font-size: 22px; margin-top: 4px; }
+html.tv .sub-missing { font-size: 26px; }
+html.tv .sub-missing svg { width: 26px; height: 26px; }
+html.tv .proto-readonly { font-size: 26px; padding: 16px 22px; }
+html.tv .section-title { font-size: 60px; }
+/* 28 → 26：英文副标题（规则页 60 个字符）在 28px 下刚好比可用宽度多 20px，
+   会把副标题挤到标题下面一行，顶栏高度随页面变化；26px 能一行放下 */
+html.tv .section-sub, html.tv .section-sub-inline { font-size: 26px; }
+html.tv .section-notice { font-size: 26px; line-height: 1.55; }
+html.tv .btn { font-size: 28px; padding: 18px 32px; border-radius: 16px; }
+html.tv .btn-sm { font-size: 26px; padding: 14px 22px; }
+html.tv .side-brand { gap: 16px; padding: 0 10px 26px; }
+html.tv .side-brand svg { width: 48px; height: 48px; border-radius: 11px; }
+html.tv .side-brand-name { font-size: 36px; letter-spacing: -.4px; }
+html.tv .side-brand-tag { font-size: 20px; margin-top: 2px; line-height: 1.4; }
+html.tv .nav-item { font-size: 30px !important; padding: 18px 22px !important; border-radius: 16px; }
+html.tv .nav-item > svg.lucide { width: 32px; height: 32px; }
+html.tv .node-row .cell { font-size: 27px; }
+html.tv .table-head { font-size: 26px; }
+/* 节点页：工具栏是内联样式改出来的类，这里统一按电视口径放大 */
+html.tv .node-toolbar { gap: 18px; }
+/* 工具栏一行放了三件东西：搜索框 + 6 个协议的分段筛选 + 扫描按钮。
+   放大字号后分段控件必然把「扫描端点」顶到卡片外面（右边被裁），
+   电视上让它整行占满落到第二行，三个控件都能完整显示。 */
+html.tv .node-toolbar { flex-wrap: wrap; }
+html.tv .node-toolbar > .segment {
+  order: 3; flex: 1 1 100%;
+  margin-right: 0 !important; margin-top: 16px;
+}
+html.tv .node-toolbar > .segment button { font-size: 24px; padding: 14px 18px; }
+html.tv .node-search { border-radius: 14px; padding: 0 18px; gap: 12px; }
+html.tv .node-search input { font-size: 26px; padding: 16px 0; }
+html.tv .node-search svg { width: 28px; height: 28px; }
+/* 焦点落在内部的 input 上时，box-shadow 会贴着 input 的直角画成方框；
+   改成整条搜索框高亮（圆角跟着容器走），input 自身不再画 */
+html.tv .node-search:focus-within {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 4px var(--brand), 0 0 0 11px rgba(91, 110, 245, 0.22);
+}
+/* 搜索框里的 input 自己不画环：上面 .tv-focus 用了 !important，这里必须同样加 !important 才压得住 */
+html.tv .node-search input.tv-focus,
+html.tv .node-search input:focus-visible { box-shadow: none !important; }
+html.tv .segment button { font-size: 26px; padding: 16px 30px; border-radius: 12px; }
+html.tv .node-row { padding: 14px 16px; gap: 16px; }
+html.tv .node-row .cell svg { width: 28px; height: 28px; }
+html.tv .table-head { padding: 12px 16px; }
+html.tv .node-empty { font-size: 26px; padding: 48px; }
+html.tv .node-pinned { font-size: 26px; padding: 16px 20px; }
+html.tv .field-row { gap: 24px; padding: 16px 0; }
+html.tv .field-label .t { font-size: 30px; }
+html.tv .field-label .d { font-size: 26px; }
+html.tv .input, html.tv .select { font-size: 26px; height: 58px; }
+/* 用 .connect-ring 前缀压过后面的 html.tv .muted（26px），否则副标题按 26px 排会被截断 */
+html.tv .connect-ring .connect-sub { font-size: 22px !important; max-width: 300px; }
+/* 连接环本身也得跟着放大：210px 的圈里塞不下 24px 的标签和副标题，
+   之前副标题会压到圆环描边上 */
+html.tv .connect-ring { width: 330px; height: 330px; }
+html.tv .connect-ring::before { inset: 13px; }
+html.tv .connect-ring .pwr { width: 124px; height: 124px; }
+html.tv .connect-ring .pwr svg { width: 50px; height: 50px; }
+html.tv .connect-label { font-size: 26px; }
+html.tv .connect-elapsed { font-size: 20px; margin-top: 10px; }
+/* 说明类文字统一 22px。页面里还有很多 fontSize 10~13 的内联写法（统计小字、
+   空状态、提示语），内联优先级高于样式表，只有 !important 能盖住——
+   电视上这些字按 10px 渲染在 3 米外等于看不见。 */
+html.tv .muted { font-size: 26px !important; }
+html.tv .side-meta { gap: 10px; }
+html.tv .side-meta svg { width: 24px; height: 24px; }
+html.tv .side-conn { font-size: 24px; padding: 14px 16px; border-radius: 14px; }
+html.tv .side-conn svg { width: 26px; height: 26px; }
+/* 收藏页工具栏：搜索框高度还是桌面的 32px，塞 26px 输入文字会露半截，
+   placeholder 也被裁断；下面几项一起按电视口径放大，行内就能放下排序下拉 */
+html.tv .saved-toolbar { gap: 16px; }
+html.tv .saved-search { height: 58px; padding: 0 18px; gap: 12px; border-radius: 14px; min-width: 330px; }
+html.tv .saved-search .input { font-size: 26px; }
+html.tv .saved-search svg { width: 26px; height: 26px; }
+html.tv .saved-toolbar .select { width: auto !important; min-width: 250px !important; }
+html.tv .badge { font-size: 24px; padding: 6px 14px; }
 /* 图标按钮和开关在手机上靠手指精确点，34px 够用；电视上必须放成能看清的焦点目标，
    否则遥控器停在刷新/删除这种小按钮上时，用户根本看不出焦点在哪 */
-html.tv .icon-btn { width: 56px; height: 56px; border-radius: 14px; }
-html.tv .icon-btn svg { width: 26px; height: 26px; }
-html.tv .switch { width: 66px; height: 36px; border-radius: 999px; }
-html.tv .switch::after { width: 28px; height: 28px; top: 4px; left: 4px; }
-html.tv .switch.on::after { transform: translateX(30px); }
+html.tv .icon-btn { width: 64px; height: 64px; border-radius: 16px; }
+html.tv .icon-btn svg { width: 30px; height: 30px; }
+/* 语言角标沿用桌面的 16px：64px 按钮上只剩一个小点，几乎看不出是语言切换 */
+html.tv .icon-lang-badge {
+  right: -5px; bottom: -5px; min-width: 28px; height: 28px; padding: 0 6px;
+  border-radius: 14px; font-size: 16px;
+}
+html.tv .switch { width: 76px; height: 42px; border-radius: 999px; }
+html.tv .switch::after { width: 34px; height: 34px; top: 4px; left: 4px; }
+html.tv .switch.on::after { transform: translateX(34px); }
 /* 设置页的数值控件宽度是照着桌面字号写死的（select 112 / input 80），
    电视上字号一放大就只剩半截文字，这里强制放宽 */
-html.tv select.select { min-width: 260px !important; }
-html.tv input[type='number'] { width: 124px !important; }
-html.tv .unit { font-size: 18px !important; }
+html.tv select.select { min-width: 340px !important; }
+html.tv input[type='number'] { width: 160px !important; }
+html.tv .unit { font-size: 24px !important; }
 /* 订阅列表行：手机上 12.5px 的名字 + 30px 的小图标，电视上要整体放大才看得见 */
-html.tv .sub-row { padding: 12px 16px; gap: 14px; }
-html.tv .sub-name { font-size: 20px; }
-html.tv .sub-row .icon-btn { width: 48px; height: 48px; border-radius: 12px; }
+html.tv .sub-row { padding: 16px 20px; gap: 18px; }
+html.tv .sub-name { font-size: 28px; }
+html.tv .sub-row .icon-btn { width: 56px; height: 56px; border-radius: 14px; }
 /* 首页「已选节点」卡：桌面/手机按 340px 一行排下「已选节点 + WARP 直连 + 扫描端点」，
    电视上字号一放大就挤不下了，标签被压成「已选节 / 点」、「WARP 直 / 连」两行。
    这里放宽到整列宽度，并允许头部换行——放不下时扫描按钮整块落到第二行靠右 */
-html.tv .home-node-pick { max-width: 100%; gap: 12px; padding: 18px 20px; }
-html.tv .home-node-pick-head { flex-wrap: wrap; gap: 10px; row-gap: 10px; }
-html.tv .home-node-pick-label { flex: none; white-space: nowrap; font-size: 19px; }
+html.tv .home-node-pick { max-width: 100%; gap: 14px; padding: 22px 26px; }
+html.tv .home-node-pick-head { flex-wrap: wrap; gap: 12px; row-gap: 12px; }
+html.tv .home-node-pick-label { flex: none; white-space: nowrap; font-size: 26px; }
 html.tv .home-node-pick-head .badge { flex: none; white-space: nowrap; }
-html.tv .home-node-pick-head .btn { flex: none; margin-left: auto !important; }
-html.tv .home-node-pick-hint { font-size: 16px; line-height: 1.6; }
+html.tv .home-node-pick-head .btn { flex: none; margin-left: auto !important; white-space: nowrap; }
+html.tv .home-node-pick-hint { font-size: 24px; line-height: 1.6; }
 /* 选节点下拉的触发器：桌面 13.5px，电视上要跟卡片其他文字一个量级 */
-html.tv .flag-trigger { font-size: 19px; padding: 13px 15px; }
-html.tv .flag-trigger-hint { font-size: 15px; }
+/* 国旗：桌面上按 14~16px 宽排，电视上 26×20（与 26px 正文同高），
+   节点表、下拉、统计卡里的旗帜才看得清是哪一国 */
+html.tv img.flag { width: 26px; height: 20px; border-radius: 3px; }
+html.tv .flag-none { width: 24px; height: 24px; }
+html.tv img.app-icon { width: 26px; height: 26px; border-radius: 5px; }
+html.tv .with-flag { gap: 0; }
+html.tv .with-flag > img, html.tv .with-flag > svg { margin-right: 10px; }
+html.tv .flag-trigger { font-size: 26px; padding: 16px 18px; }
+html.tv .flag-trigger-hint { font-size: 22px; }
 
 /* 弹窗与下拉：3 米观看距离下 420px 的卡片等于一张邮票，整体放大并放宽选项行高 */
-html.tv .notice-card { max-width: 860px; padding: 52px; }
-html.tv .notice-card .notice-text { font-size: 24px; line-height: 1.75; padding: 24px; }
-html.tv .scan-card { width: 820px; max-width: 86vw; padding: 28px; }
-html.tv .proto-menu, html.tv .flag-menu { max-height: 520px; }
-html.tv .proto-option, html.tv .flag-option { font-size: 21px; padding: 15px 14px; }
+html.tv .notice-card { max-width: 1100px; padding: 60px; }
+html.tv .notice-card .notice-text { font-size: 32px; line-height: 1.75; padding: 28px; }
+html.tv .scan-card { width: 960px; max-width: 86vw; padding: 32px; }
+html.tv .proto-menu, html.tv .flag-menu { max-height: 660px; }
+/* ---------- 电视端下拉选择器 ----------
+   原生 <select> 在 Android WebView 里只能靠手指点开：遥控器按「确定」走的
+   el.click() 是脚本合成事件，系统不认，弹层永远不出来（模式页的「默认顺序」就这样）。
+   所以 TV 上由 src/lib/tvnav.ts 自己铺一层选项列表，样式在这里。
+   定位沿用 .notice-mask 的口径：电视上 fixed 的包含块只有 960px，必须显式给满屏尺寸。 */
+html.tv .tv-picker-mask {
+  position: fixed; left: 0; top: 0;
+  width: 1920px; height: 1080px; min-width: 100%; min-height: 100%;
+  z-index: 130; background: rgba(15, 20, 40, .55);
+  display: flex; align-items: center; justify-content: center;
+}
+html.tv .tv-picker {
+  width: 720px; max-width: 78%; max-height: 76%;
+  display: flex; flex-direction: column;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 24px;
+  padding: 22px; box-shadow: var(--shadow-md);
+}
+html.tv .tv-picker-title {
+  font-size: 26px; font-weight: 700; color: var(--text-3);
+  padding: 0 8px 16px;
+}
+html.tv .tv-picker-list { overflow-y: auto; min-height: 0; }
+html.tv .tv-picker-list > * + * { margin-top: 8px; }
+html.tv .tv-picker-option {
+  display: block; width: 100%; text-align: left;
+  font-size: 28px; font-weight: 650; padding: 18px 22px; border-radius: 14px;
+  color: var(--text); background: var(--surface-2);
+}
+html.tv .tv-picker-option.selected { color: var(--brand); background: var(--brand-soft); }
+html.tv .proto-option, html.tv .flag-option { font-size: 28px; padding: 18px 16px; }
+/* ---------- 电视端「小字」补齐 ----------
+   这批类在桌面/手机上是 10–14px 的辅助信息（波形图例、规则值、备份统计、协议标签、
+   规则类型徽标），放到 1920 视口只有屏高 0.6%~0.7%，三米外基本看不见。
+   统一抬到 22–26px，和上面 .muted 的口径一致：
+   正文 26px ≈ 屏高 2.4%，辅助 22px ≈ 屏高 2.0%，是这个观看距离的下限。 */
+html.tv .rate-legend { font-size: 22px; gap: 0; }
+html.tv .rate-legend > *:not(:last-child) { margin-right: 22px; }
+html.tv .rate-legend i { width: 22px; height: 4px; margin-right: 10px; }
+html.tv .rate-row { gap: 0; }
+html.tv .rate-cols { gap: 0; }
+html.tv .rate-col:not(:last-child) { margin-right: 44px; }
+html.tv .rule-title, html.tv .rule-value { font-size: 24px; }
+html.tv .proto-label { font-size: 24px; }
+html.tv .proto-trigger { font-size: 26px; padding: 16px 18px; }
+html.tv .proto-available, html.tv .proto-lock { font-size: 22px; }
+html.tv .proto-hint { font-size: 22px; }
+html.tv .backup-counts, html.tv .backup-import-title { font-size: 24px; }
+html.tv .backup-hint { font-size: 24px; line-height: 1.6; }
+html.tv .flag-option-hint, html.tv .flag-empty { font-size: 22px; }
+/* 首页右栏「连接选项」小标题、收藏空态、各处状态提示：原来是 13px / 12.5px / 12px 内联 */
+html.tv .connect-options-title { font-size: 26px !important; }
+html.tv .rate-value { font-size: 44px !important; margin-top: 8px; }
+html.tv .saved-empty-text { font-size: 24px !important; }
+html.tv .msg-line { font-size: 22px !important; }
+/* 规则类型徽标：桌面写的是内联 10px，只能用 !important 盖住 */
+html.tv .badge-xs { font-size: 22px !important; padding: 6px 12px; }
+/* 日志行 / 诊断行：等宽小字，桌面 12px 放到电视上完全读不出，正文字号起步 */
+html.tv .log-line { font-size: 24px; gap: 14px; padding: 4px 0; }
+/* 固定宽度的 level 栏位（INFO/ERROR）随字号一起放宽，否则文字被裁 */
+html.tv .log-tag { width: 96px; }
+html.tv .diag-item { font-size: 24px !important; }
+html.tv .diag-name { min-width: 220px; }
+/* ---------- Chromium 74 的 flex gap 兜底 ----------
+   索尼 ATV3 的 WebView 是 Chromium 74，flex 布局的 gap 属性要到 Chrome 84 才支持。
+   真机上所有用 gap 拉开的间距都会消失：卡片贴在一起、标题图标压着文字、开关贴着说明、
+   搜索框图标和占位符粘连。这里把实际用到的容器逐个 gap:0 + margin 补齐。
+   只写在 html.tv 下：桌面/手机的浏览器支持 gap，不受影响。 */
+html.tv .page-wrap.stack { gap: 0; }
+html.tv .page-wrap.stack > * + * { margin-top: 22px; }
+
+/* 横向间距一律用「右外边距」而不是「左外边距」：容器里常有 margin-left:auto 的
+   元素（开关贴右、排序框贴右），给兄弟加 margin-left 会把 auto 覆盖掉。 */
+html.tv .btn { gap: 0; }
+html.tv .btn > svg { margin-right: 10px; }
+
+/* 分段按钮（模式页「WARP 直连 / 订阅模式」、规则页「代理模式」）：
+   桌面靠父容器的 gap 拉开，电视上 gap 失效后两个按钮会贴成一整块 ——
+   加了内边距和放大字号之后，两段文字的分界更要靠间距撑出来 */
+html.tv .segment { gap: 0; padding: 5px; }
+html.tv .segment > * + * { margin-left: 8px; }
+
+html.tv .card-title, html.tv .card-title-main { gap: 0; }
+html.tv .card-title > svg, html.tv .card-title-main > svg { margin-right: 14px; }
+
+html.tv .icon-controls { gap: 0; }
+html.tv .icon-controls > *:not(:last-child) { margin-right: 12px; }
+html.tv .side-brand { gap: 0; }
+html.tv .side-brand-text { margin-left: 18px; }
+html.tv .nav-item { gap: 0; }
+html.tv .nav-item > svg { margin-right: 16px; }
+html.tv .side-meta { gap: 0; }
+html.tv .side-meta > svg { margin-right: 10px; }
+html.tv .side-conn { gap: 0; }
+html.tv .side-conn > svg { margin-right: 10px; }
+
+html.tv .topbar-headline { gap: 0; }
+html.tv .topbar-headline > *:not(:last-child) { margin-right: 12px; }
+html.tv .topbar-status, html.tv .topbar-controls { margin-left: 16px; }
+
+html.tv .field-row { gap: 0; }
+/* 只给左侧文字列加右边距：行尾常有隐藏的 .d-wide，按 :not(:last-child) 判断会把
+   开关也当成「非末项」而多缩进 24px，和相邻行对不齐 */
+html.tv .field-row > .field-label { margin-right: 24px; }
+/* 开关排在行首的用法（规则页「广告拦截」、规则列表每一行）：gap 失效后
+   开关直接贴住右侧标题，看着像一个整体。只有 .field-label 紧跟开关时才补左边距，
+   不影响开关在行尾（margin-left:auto）的那些行 */
+html.tv .field-row > .switch + .field-label { margin-left: 26px; }
+html.tv .saved-toolbar { gap: 0; }
+html.tv .saved-toolbar > *:not(:last-child) { margin-right: 16px; }
+html.tv .saved-search { gap: 0; }
+html.tv .saved-search > svg { margin-right: 12px; }
+html.tv .node-toolbar { gap: 0; }
+html.tv .node-toolbar > *:not(:last-child) { margin-right: 16px; }
+html.tv .node-search { gap: 0; }
+html.tv .node-search > svg { margin-right: 12px; }
+html.tv .home-node-pick { gap: 0; }
+html.tv .home-node-pick > * + * { margin-top: 12px; }
+html.tv .home-node-pick-head { gap: 0; }
+html.tv .home-node-pick-head > *:not(:last-child) { margin-right: 12px; }
+html.tv .home-node-pick-active { gap: 0; }
+html.tv .home-node-pick-active > *:not(:last-child):not(.btn) { margin-right: 10px; }
+html.tv .sub-row { gap: 0; }
+html.tv .sub-row > *:not(:last-child) { margin-right: 18px; }
+html.tv .rule-ad-title { gap: 0; }
+html.tv .rule-ad-title > *:not(:last-child) { margin-right: 10px; }
+html.tv .rule-add-row { gap: 0; }
+html.tv .rule-add-row > *:not(:last-child) { margin-right: 16px; }
+html.tv .log-toolbar { gap: 0; }
+html.tv .log-toolbar > *:not(:last-child) { margin-right: 16px; }
+html.tv .sub-missing { gap: 0 !important; flex-wrap: wrap; }
+html.tv .sub-missing > *:not(:last-child) { margin-right: 10px; }
+/* 提示语在 300px 宽的选节点卡片里必然两行，按钮再挤在同一行会把「导入节点」
+   折断成「导 / 入节点」；允许换行后按钮落到下一行右侧，文案按整行宽度折 */
+html.tv .sub-missing .btn { margin-left: auto; margin-top: 8px; }
+
+html.tv .log-line { gap: 0; }
+html.tv .log-line > *:not(:last-child) { margin-right: 16px; }
+html.tv .msg-line { gap: 0; }
+html.tv .msg-line > svg { margin-right: 8px; }
 /* 4K / 超宽视口：再放大一档 */
 @media (min-width: 2400px) {
-  html.tv { --stat-label-size: 22px; --stat-value-size: 40px; --stat-sub-size: 19px; }
-  html.tv .section-title { font-size: 52px; }
-  html.tv .btn { font-size: 24px; }
-  html.tv .node-row .cell { font-size: 24px; }
-  html.tv .nav-item { font-size: 25px !important; }
+  html.tv { --stat-label-size: 30px; --stat-value-size: 56px; --stat-sub-size: 27px; }
+  html.tv .section-title { font-size: 72px; }
+  html.tv .btn { font-size: 32px; }
+  html.tv .node-row .cell { font-size: 32px; }
+  html.tv .nav-item { font-size: 34px !important; }
 }
 /* TV 遥控器/K 导航焦点 */
 @media (pointer: coarse) and (min-width: 1200px) {
@@ -698,6 +1037,8 @@ html.tv .proto-option, html.tv .flag-option { font-size: 21px; padding: 15px 14p
 
 /* 导入订阅时的「显示名称」：图标/标签固定、输入框铺满 */
 .sub-name-field { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+html.tv .sub-name-field { gap: 0; }
+html.tv .sub-name-field > span { margin-right: 16px; font-size: 26px; }
 .sub-name-field > span { flex: none; font-size: 12px; }
 .sub-name-field .input { flex: 1 1 auto; min-width: 0; font-size: 12.5px; }
 @media (max-width: 860px) {
@@ -753,6 +1094,7 @@ html.tv .proto-option, html.tv .flag-option { font-size: 21px; padding: 15px 14p
   display: flex; flex-direction: column; align-items: center; gap: 10px;
   padding: 32px 12px; text-align: center;
 }
+.saved-empty-text { font-size: 12.5px; }
 .saved-import {
   border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px;
   margin-bottom: 10px; background: var(--surface-2);
@@ -947,11 +1289,27 @@ html.tv .proto-option, html.tv .flag-option { font-size: 21px; padding: 15px 14p
   backdrop-filter: blur(3px);
   animation: fade .16s ease-out;
 }
+/* 同 .notice-mask：电视上 fixed 的包含块只有 960px，显式给满屏尺寸 */
+html.tv .scan-mask { width: 1920px; height: 1080px; min-width: 100%; min-height: 100%; }
 /* 首次启动的许可提示：宽度走 CSS，电视端才能在 html.tv 里整体放宽 */
+/* 全屏遮罩。电视上的 WebView（Android TV 9 的 Chromium）把 position:fixed 的包含块
+   按 960px 算，而不是 meta 锁定的 1920px 布局视口——inset:0 会缩成屏幕左半边，
+   弹窗看起来"贴在左边"。所以电视上显式给 1920×1080（页面视口恒定是这么大）。 */
+.notice-mask {
+  position: fixed; left: 0; top: 0; width: 100%; height: 100%;
+  z-index: 100; background: rgba(15, 20, 40, .45);
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+  backdrop-filter: blur(4px);
+}
+html.tv .notice-mask { width: 1920px; height: 1080px; min-width: 100%; min-height: 100%; }
 .notice-card {
   max-width: 420px;
   padding: 30px;
 }
+.notice-title { margin: 0 0 6px; font-size: 20px; }
+.notice-tagline { font-size: 12px; margin-bottom: 18px; }
+html.tv .notice-title { font-size: 34px; }
+html.tv .notice-tagline { font-size: 22px; margin-bottom: 24px; }
 .notice-text {
   margin: 0;
   font-size: 13px;
@@ -1067,15 +1425,23 @@ html.tv .proto-option, html.tv .flag-option { font-size: 21px; padding: 15px 14p
   box-shadow: 0 0 0 7px rgba(91, 110, 245, 0.18);
 }
 html.tv .tv-focus {
-  outline-width: 5px;
-  outline-offset: 4px;
-  box-shadow: 0 0 0 11px rgba(91, 110, 245, 0.22), 0 0 26px 8px rgba(91, 110, 245, 0.32);
+  /* 电视上的 WebView（Android TV 9 的 Chromium 74）给 outline 画的是方框，不跟 border-radius，
+     落在圆形连接环上会多出一个大方块。box-shadow 从老版本起就跟着圆角走，所以电视端只用阴影。
+     必须 !important：侧栏导航项用内联 style 写了 boxShadow（选中态的那条 inset 竖线），
+     内联样式优先级高于任何选择器，不加 !important 的话导航项上的焦点环会被它整条抹掉。 */
+  outline: none !important;
+  box-shadow: 0 0 0 4px var(--brand), 0 0 0 11px rgba(91, 110, 245, 0.22), 0 0 20px 3px rgba(91, 110, 245, 0.28) !important;
 }
 /* 焦点元素自身的 outline 规则（.btn:focus-visible 等）会被上面覆盖，
-   这里再兜一层，确保任何控件在 TV 上都有同一种高亮样式 */
+   这里再兜一层，确保任何控件在 TV 上都有同一种高亮样式。
+   注意 :focus-visible 是 Chrome 86 才有的伪类，Android TV 9 的 Chromium 74 会**整条丢弃**这条规则，
+   于是浏览器默认的焦点环（橙色方块，且不跟圆角）就露出来了。所以下面用 :focus 再兜一次。 */
 html.tv :focus-visible {
-  outline: 3px solid var(--brand);
-  outline-offset: 3px;
+  outline: none;
+  box-shadow: 0 0 0 4px var(--brand), 0 0 0 11px rgba(91, 110, 245, 0.22);
+}
+html.tv *:focus {
+  outline: none !important;
 }
 /* TV 上不需要滚动条，留着反而和焦点环抢注意力 */
 html.tv ::-webkit-scrollbar {
@@ -1093,6 +1459,11 @@ html.tv ::-webkit-scrollbar {
 textarea::placeholder {
   color: var(--text-3);
   opacity: 1;
+}
+/* 老 WebView 的 ::placeholder 会按 UA 的小字号画，显式继承输入框字号 */
+html.tv .input::placeholder,
+html.tv textarea::placeholder {
+  font-size: inherit;
 }
 
 @media (max-width: 860px) {
