@@ -6,6 +6,7 @@ import android.app.Activity
 import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
@@ -84,6 +85,14 @@ class MainActivity : Activity() {
 
         // 电视上系统导航栏是多余的，部分盒子还会在底部压一条半透明条盖住内容
         if (isTv) enterTvFullscreen()
+
+        // 电视布局必须横屏。真电视面板本来就是横的，这句是幂等的；但模拟器/廉价盒子
+        // 常把面板报成竖屏（例如 MuMu 默认 900×1600），此时 Android 会把 1920×1080 的
+        // 帧缓冲按比例塞进竖屏画布，界面缩成中间一小块、四周全黑。锁定横屏后系统自己
+        // 转屏，模拟器窗口也会跟着变成 16:9，画面就铺满了。
+        if (isTv) {
+            runCatching { requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+        }
 
         val root = ViewGroup.LayoutParams.MATCH_PARENT
         // debug 包开 WebView 调试端口（adb forward tcp:9222 localabstract:webview_devtools_remote_<pid>），
