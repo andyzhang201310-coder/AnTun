@@ -356,15 +356,15 @@ export function ModesPage() {
                 手机上排序框必然被挤到下一行，看起来像「换行错位」。 */}
             <div className="node-toolbar">
               <button className="btn btn-primary btn-sm" onClick={() => runTest(true)} disabled={testing || !subNodes.length}>
-                <Zap size={14} />{testing ? `${t('testing')} ${progress.done}/${progress.total}` : t('testAll')}
+                <Zap size={14} /><span className="btn-label">{testing ? t('testing') : t('testAll')}</span>
               </button>
               {testing ? (
                 <button className="btn btn-ghost btn-sm" onClick={stopTest}>
-                  <Square size={12} />{t('testStop')}
+                  <Square size={12} /><span className="btn-label">{t('testStop')}</span>
                 </button>
               ) : (
                 <button className="btn btn-ghost btn-sm" onClick={() => runTest(false)} disabled={!subNodes.length}>
-                  <Timer size={14} />{t('testDelayOnly')}
+                  <Timer size={14} /><span className="btn-label">{t('testDelayOnly')}</span>
                 </button>
               )}
               <select

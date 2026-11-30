@@ -593,11 +593,19 @@ html.tv .badge { font-size: 16px; padding: 4px 11px; }
 }
 
 /* ============ 节点测速 ============ */
-/* 测速按钮与排序框必须同一行：允许换行时，说明文字的 min-width 会把排序框挤下去 */
-.node-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; margin-bottom: 8px; }
-.node-toolbar .btn { flex: 0 0 auto; white-space: nowrap; }
-/* 排序框贴右，宽度固定；不再让浏览器按内容算（选项文字一变就换行） */
-.node-toolbar .node-sort { margin-left: auto; flex: 0 0 auto; width: 112px; }
+/* 测速按钮与排序框必须同一行：允许换行时，说明文字的 min-width 会把排序框挤下去。
+   但 nowrap 之后所有子项按内容宽度硬撑，手机窄屏就会顶出卡片 ——
+   所以按钮允许收缩（文字省略号），排序框固定窄宽并给 min-width:0。
+   间距与内边距都压到最小，保证 393dp 屏上「一键测速 / 仅测延迟 / 延迟优先」四个字完整。 */
+.node-toolbar { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; margin-bottom: 8px; max-width: 100%; }
+.node-toolbar .btn { flex: 0 1 auto; min-width: 0; padding-left: 10px; padding-right: 10px; white-space: nowrap; overflow: hidden; }
+.node-toolbar .btn > svg { flex: 0 0 auto; }
+.node-toolbar .btn-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* 排序框贴右，宽度固定且可被压缩；不再让浏览器按最宽选项文字撑开 */
+.node-toolbar .node-sort {
+  margin-left: auto; flex: 0 1 92px; width: 92px; min-width: 76px;
+  padding: 7px 2px 7px 8px; font-size: 12px;
+}
 /* 说明单独一行：手机上给足宽度，最多折两行，不再和按钮抢空间 */
 .node-hint { font-size: 11.5px; line-height: 1.5; color: var(--text-3); margin-bottom: 10px; }
 .test-progress { height: 4px; border-radius: 4px; background: var(--surface-3); overflow: hidden; margin: 2px 0 10px; }

@@ -50,6 +50,16 @@ object NativeHttp {
         return request(url, UA_SYNC, timeoutMs)
     }
 
+    /** 从机场的 JSON 错误响应里取说明文字；不是 JSON 就返回 null */
+    private fun jsonError(body: String?): String? {
+        val text = body?.trim().orEmpty()
+        if (!text.startsWith("{")) return null
+        return runCatching {
+            val obj = org.json.JSONObject(text)
+            obj.optString("error").ifBlank { obj.optString("message") }.ifBlank { null }
+        }.getOrNull()
+    }
+
     private fun request(url: String, ua: String, timeoutMs: Int, redirects: Int = 3): String {
         var current = url
         var hops = 0
@@ -77,7 +87,13 @@ object NativeHttp {
                 if (code !in 200..299) {
                     val err = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull()
                     conn.disconnect()
-                    throw IOException("订阅下载失败：HTTP $code${if (err.isNullOrBlank()) "" else " · ${err.take(120)}"}")
+                    // 机场的 403/410 通常带 {"ok":false,"error":"订阅令牌无效"}，
+                    // 直接把说明抛给用户，比只显示 HTTP 403 有用
+                    val serverMsg = jsonError(err)
+                    throw IOException(
+                        if (serverMsg != null) "$serverMsg（HTTP $code）"
+                        else "订阅下载失败：HTTP $code${if (err.isNullOrBlank()) "" else " · ${err.trim().take(120)}"}"
+                    )
                 }
                 return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             } finally {

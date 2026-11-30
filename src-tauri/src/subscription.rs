@@ -61,28 +61,58 @@ fn hidden_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
     Command::new(program)
 }
 
+const UA_ANTUN: &str = "AnTun/1.0 (+subscription)";
+/// 部分机场按 UA 分流：未知 UA 给网页或 base64，Clash UA 才给 YAML，所以兜底再问一次
+const UA_CLASH: &str = "clash.meta/v1.19.0";
+
+/// 返回 (HTTP 状态码, 响应体)。刻意不用 `--fail`：机场的 403 响应体里通常带
+/// `{"ok":false,"error":"订阅令牌无效"}`，比「curl 退出码 22」有用得多。
+fn curl_body(url: &str, ua: &str) -> Result<(u16, String), String> {
+    let out = hidden_cmd("curl.exe")
+        .args(["-sS", "-L", "--max-time", "30", "-A", ua, "-w", "\n%{http_code}", url])
+        .output()
+        .map_err(|e| format!("订阅请求失败: {}", e))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(format!("订阅下载失败: {}", if err.is_empty() { "网络错误" } else { &err }));
+    }
+    let raw = String::from_utf8_lossy(&out.stdout).to_string();
+    // 末尾一行是 curl 追加的状态码
+    match raw.rfind('\n') {
+        Some(idx) => Ok((
+            raw[idx + 1..].trim().parse::<u16>().unwrap_or(0),
+            raw[..idx].to_string(),
+        )),
+        None => Ok((0, raw)),
+    }
+}
+
 fn fetch_text(url: &str) -> Result<String, String> {
     let lower = url.to_ascii_lowercase();
     if !lower.starts_with("http://") && !lower.starts_with("https://") {
         return Err("订阅地址需以 http:// 或 https:// 开头".into());
     }
-    let out = hidden_cmd("curl.exe")
-        .args([
-            "-sSL",
-            "--fail",
-            "--max-time",
-            "30",
-            "-A",
-            "AnTun/1.0 (+subscription)",
-            url,
-        ])
-        .output()
-        .map_err(|e| format!("订阅请求失败: {}", e))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(format!("订阅下载失败: {}", if err.is_empty() { "HTTP 错误" } else { &err }));
+    let (code, body) = curl_body(url, UA_ANTUN)?;
+    if !(200..300).contains(&code) {
+        if let Some(msg) = api_error(&body) {
+            return Err(msg);
+        }
+        let head: String = body.trim().chars().take(120).collect();
+        return Err(if head.is_empty() {
+            format!("订阅下载失败：HTTP {}", code)
+        } else {
+            format!("订阅下载失败：HTTP {} · {}", code, head)
+        });
     }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    if body.trim_start().starts_with('<') {
+        if let Ok((code2, body2)) = curl_body(url, UA_CLASH) {
+            if (200..300).contains(&code2) && !body2.trim_start().starts_with('<') {
+                return Ok(body2);
+            }
+        }
+        return Err("订阅地址返回的是网页而不是订阅内容".into());
+    }
+    Ok(body)
 }
 
 fn decode_b64(input: &str) -> Option<Vec<u8>> {
@@ -290,7 +320,17 @@ fn parse_ss(rest: &str) -> Option<SubNode> {
         Some((m, f)) => (m, f),
         None => (rest, ""),
     };
-    let (userinfo, hp) = main.split_once('@')?;
+    // 老式分享链接把 method:pass@host:port 整段 base64（SIP002 只包 userinfo）
+    let main = if !main.contains('@') {
+        let dec = decode_b64(main).and_then(|b| String::from_utf8(b).ok())?;
+        if !dec.contains('@') {
+            return None;
+        }
+        dec
+    } else {
+        main.to_string()
+    };
+    let (userinfo, hp) = main.rsplit_once('@')?;
     let (server, port) = host_port(hp)?;
     let credentials = decode_b64(userinfo)
         .and_then(|b| String::from_utf8(b).ok())
@@ -348,7 +388,7 @@ fn parse_vmess(rest: &str) -> Option<SubNode> {
     if tls == "tls" || tls == "1" || tls == "true" {
         extra.push("    tls: true".to_string());
         if !sni.is_empty() || !host.is_empty() {
-            extra.push(format!("    server-name: {}", q(if sni.is_empty() { &host } else { &sni })));
+            extra.push(format!("    servername: {}", q(if sni.is_empty() { &host } else { &sni })));
         }
     }
     Some(make_node(&get("ps"), "vmess", &server, port, &extra))
@@ -406,10 +446,450 @@ fn parse_vless(rest: &str) -> Option<SubNode> {
     if !security.is_empty() && security != "none" {
         extra.push("    tls: true".to_string());
         if !sni.is_empty() {
-            extra.push(format!("    server-name: {}", q(&sni)));
+            extra.push(format!("    servername: {}", q(&sni)));
         }
     }
     Some(make_node(&percent_decode(fragment), "vless", &server, port, &extra))
+}
+
+
+fn is_on(v: &str) -> bool {
+    matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+}
+
+/// 逗号 / 竖线分隔的列表字段 → mihomo 的 YAML 列表
+fn list_opt(key: &str, raw: &str) -> Vec<String> {
+    let items: Vec<&str> = raw.split([',', '|']).map(str::trim).filter(|s| !s.is_empty()).collect();
+    if items.is_empty() {
+        return vec![];
+    }
+    let mut out = vec![format!("    {}:", key)];
+    for item in items {
+        out.push(format!("      - {}", q(item)));
+    }
+    out
+}
+
+/// ws / grpc / h2 / xhttp 的传输层字段（与前端 transportOpts 对齐）
+fn transport_opts(network: &str, host: &str, path: &str) -> Vec<String> {
+    let net = network.to_ascii_lowercase();
+    if net.is_empty() {
+        return vec![];
+    }
+    let mut out = vec![format!("    network: {}", q(&net))];
+    match net.as_str() {
+        "ws" => {
+            if path.is_empty() && host.is_empty() {
+                return out;
+            }
+            out.push("    ws-opts:".into());
+            if !path.is_empty() {
+                out.push(format!("      path: {}", q(path)));
+            }
+            if !host.is_empty() {
+                out.push("      headers:".into());
+                out.push(format!("        Host: {}", q(host)));
+            }
+        }
+        "grpc" => {
+            if path.is_empty() {
+                return out;
+            }
+            out.push("    grpc-opts:".into());
+            out.push(format!("      grpc-service-name: {}", q(path)));
+        }
+        "xhttp" => {
+            out.push("    xhttp-opts:".into());
+            if !path.is_empty() {
+                out.push(format!("      path: {}", q(path)));
+            }
+            if !host.is_empty() {
+                out.push(format!("      host: {}", q(host)));
+            }
+        }
+        "h2" | "http" => {
+            out.push("    h2-opts:".into());
+            if !path.is_empty() {
+                out.push(format!("      path: {}", q(path)));
+            }
+            if !host.is_empty() {
+                out.push("      host:".into());
+                out.push(format!("        - {}", q(host)));
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn parse_hysteria2(rest: &str) -> Option<SubNode> {
+    let (rest, fragment) = match rest.split_once('#') {
+        Some((m, f)) => (m, f),
+        None => (rest, ""),
+    };
+    let (main, query) = match rest.split_once('?') {
+        Some((m, q)) => (m, q),
+        None => (rest, ""),
+    };
+    let (userinfo, hp) = main.rsplit_once('@')?;
+    let (server, port) = host_port(hp)?;
+    let password = percent_decode(userinfo.split_once(':').map(|(_, p)| p).unwrap_or(userinfo));
+    if password.is_empty() {
+        return None;
+    }
+    let mut extra = vec![format!("    password: {}", q(&password))];
+    let mut sni = query_value(query, "sni");
+    if sni.is_empty() {
+        sni = query_value(query, "peer");
+    }
+    if !sni.is_empty() {
+        extra.push(format!("    sni: {}", q(&sni)));
+    }
+    if is_on(&query_value(query, "insecure")) {
+        extra.push("    skip-cert-verify: true".into());
+    }
+    extra.extend(list_opt("alpn", &query_value(query, "alpn")));
+    let obfs = query_value(query, "obfs");
+    if !obfs.is_empty() && !obfs.eq_ignore_ascii_case("none") {
+        extra.push(format!("    obfs: {}", q(&obfs)));
+        let mut op = query_value(query, "obfs-password");
+        if op.is_empty() {
+            op = query_value(query, "obfs_password");
+        }
+        if !op.is_empty() {
+            extra.push(format!("    obfs-password: {}", q(&op)));
+        }
+    }
+    Some(make_node(&percent_decode(fragment), "hysteria2", &server, port, &extra))
+}
+
+fn parse_tuic(rest: &str) -> Option<SubNode> {
+    let (rest, fragment) = match rest.split_once('#') {
+        Some((m, f)) => (m, f),
+        None => (rest, ""),
+    };
+    let (main, query) = match rest.split_once('?') {
+        Some((m, q)) => (m, q),
+        None => (rest, ""),
+    };
+    let (userinfo, hp) = main.rsplit_once('@')?;
+    let (uuid_raw, pass_raw) = userinfo.split_once(':').unwrap_or((userinfo, ""));
+    let uuid = percent_decode(uuid_raw);
+    let password = percent_decode(pass_raw);
+    let (server, port) = host_port(hp)?;
+    if uuid.is_empty() {
+        return None;
+    }
+    let mut extra = vec![format!("    uuid: {}", q(&uuid)), format!("    password: {}", q(&password))];
+    let sni = query_value(query, "sni");
+    if !sni.is_empty() {
+        extra.push(format!("    sni: {}", q(&sni)));
+    }
+    if is_on(&query_value(query, "insecure")) || is_on(&query_value(query, "allow_insecure")) {
+        extra.push("    skip-cert-verify: true".into());
+    }
+    extra.extend(list_opt("alpn", &query_value(query, "alpn")));
+    let mut cc = query_value(query, "congestion_control");
+    if cc.is_empty() {
+        cc = query_value(query, "congestion-controller");
+    }
+    if !cc.is_empty() {
+        extra.push(format!("    congestion-controller: {}", q(&cc)));
+    }
+    let mut urm = query_value(query, "udp_relay_mode");
+    if urm.is_empty() {
+        urm = query_value(query, "udp-relay-mode");
+    }
+    if !urm.is_empty() {
+        extra.push(format!("    udp-relay-mode: {}", q(&urm)));
+    }
+    Some(make_node(&percent_decode(fragment), "tuic", &server, port, &extra))
+}
+
+fn sb_str(v: Option<&Value>, key: &str) -> String {
+    match v.and_then(|x| x.get(key)) {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// sing-box 的 transport 块 → mihomo 传输层字段
+fn sb_transport(o: &Value) -> Vec<String> {
+    let tr = match o.get("transport") {
+        Some(t) => t,
+        None => return vec![],
+    };
+    let raw = sb_str(Some(tr), "type").to_ascii_lowercase();
+    if raw.is_empty() {
+        return vec![];
+    }
+    let net = if raw == "httpupgrade" { "ws".to_string() } else { raw.clone() };
+    let headers = tr.get("headers");
+    let mut host = sb_str(headers, "Host");
+    if host.is_empty() {
+        host = sb_str(headers, "host");
+    }
+    if host.is_empty() {
+        host = sb_str(Some(tr), "host");
+    }
+    let path = if raw == "grpc" { sb_str(Some(tr), "service_name") } else { sb_str(Some(tr), "path") };
+    transport_opts(&net, &host, &path)
+}
+
+/// sing-box 的 tls 块 → mihomo TLS 字段；sni_key 按出站类型区分（vmess/vless 用 servername）
+fn sb_tls(o: &Value, sni_key: &str) -> Vec<String> {
+    let tls = match o.get("tls") {
+        Some(t) => t,
+        None => return vec![],
+    };
+    if tls.get("enabled").and_then(Value::as_bool) != Some(true) {
+        return vec![];
+    }
+    let mut out = vec!["    tls: true".to_string()];
+    let sni = sb_str(Some(tls), "server_name");
+    if !sni.is_empty() {
+        out.push(format!("    {}: {}", sni_key, q(&sni)));
+    }
+    if tls.get("insecure").and_then(Value::as_bool) == Some(true) {
+        out.push("    skip-cert-verify: true".into());
+    }
+    if let Some(Value::Array(alpn)) = tls.get("alpn") {
+        let items: Vec<String> = alpn.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
+        if !items.is_empty() {
+            out.push("    alpn:".into());
+            for a in items {
+                out.push(format!("      - {}", q(&a)));
+            }
+        }
+    }
+    let reality_on = tls
+        .get("reality")
+        .and_then(|r| r.get("enabled"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    if reality_on {
+        let reality = tls.get("reality");
+        out.push("    reality-opts:".into());
+        let pbk = sb_str(reality, "public_key");
+        if !pbk.is_empty() {
+            out.push(format!("      public-key: {}", q(&pbk)));
+        }
+        let sid = sb_str(reality, "short_id");
+        if !sid.is_empty() {
+            out.push(format!("      short-id: {}", q(&sid)));
+        }
+        let mut fp = sb_str(tls.get("utls"), "fingerprint");
+        if fp.is_empty() {
+            fp = "chrome".into();
+        }
+        out.push(format!("    client-fingerprint: {}", q(&fp)));
+    } else {
+        let fp = sb_str(tls.get("utls"), "fingerprint");
+        if !fp.is_empty() {
+            out.push(format!("    client-fingerprint: {}", q(&fp)));
+        }
+    }
+    out
+}
+
+/// sing-box（1.12+）订阅：只取 outbounds 里能对应到 mihomo 的真实节点
+fn parse_singbox(text: &str) -> Vec<SubNode> {
+    let body = text.trim();
+    if !body.starts_with('{') && !body.starts_with('[') {
+        return vec![];
+    }
+    let doc: Value = match serde_json::from_str(body) {
+        Ok(v) => v,
+        Err(_) => return vec![],
+    };
+    let list: Vec<&Value> = if let Some(arr) = doc.as_array() {
+        arr.iter().collect()
+    } else if let Some(arr) = doc.get("outbounds").and_then(Value::as_array) {
+        arr.iter().collect()
+    } else {
+        return vec![];
+    };
+    let mut nodes = Vec::new();
+    for o in list {
+        let typ = sb_str(Some(o), "type").to_ascii_lowercase();
+        let server = sb_str(Some(o), "server");
+        let port = o.get("server_port").and_then(Value::as_u64).unwrap_or(0) as u16;
+        let tag = sb_str(Some(o), "tag");
+        if server.is_empty() || port == 0 {
+            continue;
+        }
+        let extra: Vec<String>;
+        let node_type: &str;
+        match typ.as_str() {
+            "shadowsocks" => {
+                let method = sb_str(Some(o), "method");
+                let password = sb_str(Some(o), "password");
+                // 带 plugin（obfs / v2ray-plugin）的节点没法直接映射，宁可不导入
+                if method.is_empty() || password.is_empty() || o.get("plugin").is_some() {
+                    continue;
+                }
+                node_type = "ss";
+                extra = vec![
+                    format!("    cipher: {}", q(&method)),
+                    format!("    password: {}", q(&password)),
+                    "    udp: true".into(),
+                ];
+            }
+            "vmess" => {
+                node_type = "vmess";
+                let mut cipher = sb_str(Some(o), "security");
+                if cipher.is_empty() {
+                    cipher = "auto".into();
+                }
+                let mut e = vec![
+                    format!("    uuid: {}", q(&sb_str(Some(o), "uuid"))),
+                    format!("    alterId: {}", o.get("alter_id").and_then(Value::as_u64).unwrap_or(0)),
+                    format!("    cipher: {}", q(&cipher)),
+                    "    udp: true".to_string(),
+                ];
+                e.extend(sb_transport(o));
+                e.extend(sb_tls(o, "servername"));
+                extra = e;
+            }
+            "vless" => {
+                node_type = "vless";
+                let mut e = vec![
+                    format!("    uuid: {}", q(&sb_str(Some(o), "uuid"))),
+                    "    udp: true".to_string(),
+                ];
+                let flow = sb_str(Some(o), "flow");
+                if !flow.is_empty() {
+                    e.push(format!("    flow: {}", q(&flow)));
+                }
+                e.extend(sb_transport(o));
+                e.extend(sb_tls(o, "servername"));
+                extra = e;
+            }
+            "trojan" => {
+                node_type = "trojan";
+                let mut e = vec![
+                    format!("    password: {}", q(&sb_str(Some(o), "password"))),
+                    "    udp: true".to_string(),
+                ];
+                e.extend(sb_transport(o));
+                e.extend(sb_tls(o, "sni"));
+                extra = e;
+            }
+            "hysteria2" => {
+                node_type = "hysteria2";
+                let mut e = vec![format!("    password: {}", q(&sb_str(Some(o), "password")))];
+                e.extend(sb_tls(o, "sni"));
+                if let Some(obfs) = o.get("obfs") {
+                    let obfs_type = sb_str(Some(obfs), "type");
+                    if !obfs_type.is_empty() {
+                        e.push(format!("    obfs: {}", q(&obfs_type)));
+                        let pwd = sb_str(Some(obfs), "password");
+                        if !pwd.is_empty() {
+                            e.push(format!("    obfs-password: {}", q(&pwd)));
+                        }
+                    }
+                }
+                extra = e;
+            }
+            "tuic" => {
+                node_type = "tuic";
+                let mut e = vec![
+                    format!("    uuid: {}", q(&sb_str(Some(o), "uuid"))),
+                    format!("    password: {}", q(&sb_str(Some(o), "password"))),
+                ];
+                e.extend(sb_tls(o, "sni"));
+                let cc = sb_str(Some(o), "congestion_control");
+                if !cc.is_empty() {
+                    e.push(format!("    congestion-controller: {}", q(&cc)));
+                }
+                let urm = sb_str(Some(o), "udp_relay_mode");
+                if !urm.is_empty() {
+                    e.push(format!("    udp-relay-mode: {}", q(&urm)));
+                }
+                extra = e;
+            }
+            "socks" | "http" => {
+                node_type = if typ == "socks" { "socks5" } else { "http" };
+                let mut e = Vec::new();
+                let user = sb_str(Some(o), "username");
+                if !user.is_empty() {
+                    e.push(format!("    username: {}", q(&user)));
+                }
+                let pass = sb_str(Some(o), "password");
+                if !pass.is_empty() {
+                    e.push(format!("    password: {}", q(&pass)));
+                }
+                if typ == "http" {
+                    e.extend(sb_tls(o, "sni"));
+                }
+                e.push("    udp: true".into());
+                extra = e;
+            }
+            _ => continue,
+        }
+        let name = if tag.is_empty() { format!("{}:{}", server, port) } else { tag };
+        nodes.push(make_node(&name, node_type, &server, port, &extra));
+    }
+    nodes
+}
+
+/// 机场返回的 JSON 错误（令牌失效 / 流量用尽）比「没有可识别节点」有用得多
+fn api_error(text: &str) -> Option<String> {
+    let body = text.trim();
+    if !body.starts_with('{') {
+        return None;
+    }
+    let v: Value = serde_json::from_str(body).ok()?;
+    if v.get("outbounds").and_then(Value::as_array).is_some() {
+        return None;
+    }
+    let mut msg = sb_str(Some(&v), "error");
+    if msg.is_empty() {
+        msg = sb_str(Some(&v), "message");
+    }
+    if msg.is_empty() {
+        return None;
+    }
+    let flagged = v.get("ok").and_then(Value::as_bool) == Some(false)
+        || v.get("success").and_then(Value::as_bool) == Some(false)
+        || sb_str(Some(&v), "status") == "error";
+    if flagged {
+        Some(msg)
+    } else {
+        None
+    }
+}
+
+/// 原文 + 逐层 Base64 解出来的文本，先原文后解码
+fn subscription_candidates(text: &str) -> Vec<String> {
+    let mut out = vec![text.to_string()];
+    let mut cur = text.to_string();
+    for _ in 0..2 {
+        let compact: String = cur.chars().filter(|c| !c.is_whitespace()).collect();
+        let b64_like = compact.len() >= 16
+            && compact
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '_' | '-'));
+        if !b64_like {
+            break;
+        }
+        let dec = match decode_b64(&compact) {
+            Some(b) => b,
+            None => break,
+        };
+        let next = match String::from_utf8(dec) {
+            Ok(s) => s.trim().to_string(),
+            Err(_) => break,
+        };
+        if next.is_empty() || next == cur {
+            break;
+        }
+        out.push(next.clone());
+        cur = next;
+    }
+    out
 }
 
 fn parse_proxy_uri(line: &str) -> Option<SubNode> {
@@ -419,6 +899,8 @@ fn parse_proxy_uri(line: &str) -> Option<SubNode> {
         "vmess" => parse_vmess(rest),
         "trojan" => parse_trojan(rest),
         "vless" => parse_vless(rest),
+        "hysteria2" | "hy2" => parse_hysteria2(rest),
+        "tuic" => parse_tuic(rest),
         "socks5" | "socks" | "http" | "https" => {
             let typ = if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") { "http" } else { "socks5" };
             let (main, fragment) = match rest.split_once('#') {
@@ -462,20 +944,94 @@ fn parse_subscription(text: &str) -> Result<Vec<SubNode>, String> {
     if trimmed.is_empty() {
         return Err("订阅内容为空".into());
     }
-    let mut decoded = trimmed.to_string();
-    if !trimmed.contains("proxies:") && !trimmed.lines().any(|l| l.trim().to_ascii_lowercase().contains("://")) {
-        if let Some(bytes) = decode_b64(trimmed) {
-            if let Ok(s) = String::from_utf8(bytes) {
-                decoded = s;
-            }
+    // 原文优先，Base64 解出来的文本作为候选：纯文本订阅不会被误解，
+    // 「base64 外套 base64」也能解到第二层。
+    let mut api_err: Option<String> = None;
+    for body in subscription_candidates(trimmed) {
+        if api_err.is_none() {
+            api_err = api_error(&body);
+        }
+        let mut nodes = parse_singbox(&body);
+        if nodes.is_empty() {
+            nodes = parse_yaml(&body);
+        }
+        if nodes.is_empty() {
+            nodes = parse_uri_lines(&body);
+        }
+        if !nodes.is_empty() {
+            return Ok(nodes);
         }
     }
-    let mut nodes = parse_yaml(&decoded);
-    if nodes.is_empty() {
-        nodes = parse_uri_lines(&decoded);
+    if let Some(err) = api_err {
+        return Err(err);
     }
-    if nodes.is_empty() {
-        return Err("订阅里没有可识别的节点（支持 Clash YAML、ss/vmess/trojan/vless/socks5/http 链接）".into());
+    Err("订阅里没有可识别的节点（支持 Clash YAML、sing-box JSON、Base64 订阅与 ss/vmess/trojan/vless/hysteria2/tuic/socks5/http 链接）".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+
+    fn links() -> String {
+        [
+            "ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@1.2.3.4:8388#SS%20Node",
+            "vmess://eyJ2IjoiMiIsInBzIjoiVk1lc3MiLCJhZGQiOiJ2LmV4YW1wbGUuY29tIiwicG9ydCI6IjQ0MyIsImlkIjoiMTEiLCJuZXQiOiJ3cyIsInRscyI6InRscyJ9",
+            "trojan://pw@t.example.com:443?sni=t.example.com#T",
+            "hysteria2://hp@h.example.com:8443?sni=h.example.com&insecure=1#H",
+            "tuic://uuid-1:pw@tu.example.com:2053?sni=tu.example.com&alpn=h3#TU",
+        ]
+        .join("\n")
     }
-    Ok(nodes)
+
+    #[test]
+    fn parses_plain_and_base64_and_double_base64() {
+        let plain = links();
+        for text in [
+            plain.clone(),
+            STANDARD.encode(&plain),
+            STANDARD.encode(STANDARD.encode(&plain)),
+        ] {
+            let nodes = parse_subscription(&text).expect("should parse");
+            assert_eq!(nodes.len(), 5);
+        }
+    }
+
+    #[test]
+    fn parses_singbox_json() {
+        let json = r#"{"outbounds":[
+          {"type":"selector","tag":"proxy","outbounds":["a"]},
+          {"type":"vless","tag":"a","server":"r.example.com","server_port":443,"uuid":"u-1",
+           "tls":{"enabled":true,"server_name":"r.example.com","reality":{"enabled":true,"public_key":"PBK","short_id":"ab"}}},
+          {"type":"hysteria2","tag":"b","server":"h.example.com","server_port":8443,"password":"pw",
+           "tls":{"enabled":true,"server_name":"h.example.com","insecure":true}},
+          {"type":"direct","tag":"direct"}]}"#;
+        let nodes = parse_subscription(json).expect("should parse");
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[0].node_type, "vless");
+        assert!(nodes[0].config.contains("reality-opts"));
+        assert_eq!(nodes[1].node_type, "hysteria2");
+    }
+
+    #[test]
+    fn surfaces_airport_json_error() {
+        let err = parse_subscription(r#"{"ok":false,"error":"订阅令牌无效"}"#).unwrap_err();
+        assert_eq!(err, "订阅令牌无效");
+    }
+
+    #[test]
+    fn parses_clash_yaml() {
+        let yaml = r#"proxies:
+  - name: "HK"
+    type: ss
+    server: hk.example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: "p"
+"#;
+        let nodes = parse_subscription(yaml).expect("should parse");
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].node_type, "ss");
+    }
 }

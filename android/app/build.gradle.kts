@@ -15,8 +15,8 @@ android {
         // Android 8.0：WebView 路线由系统 WebView 版本决定下限（color-mix 需 Chromium 111+）
         minSdk = 26
         targetSdk = 36
-        versionCode = 10905
-        versionName = "1.9.5"
+        versionCode = 10906
+        versionName = "1.9.6"
     }
 
     // 侧载分发：分 ABI 出两个包，下载体积约为 universal 的一半

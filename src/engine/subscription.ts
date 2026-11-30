@@ -182,9 +182,15 @@ function parseYaml(text: string): SubNode[] {
 
 function parseSs(rest: string): SubNode | null {
   const hash = rest.indexOf('#')
-  const main = hash >= 0 ? rest.slice(0, hash) : rest
+  let main = hash >= 0 ? rest.slice(0, hash) : rest
   const fragment = hash >= 0 ? rest.slice(hash + 1) : ''
-  const at = main.indexOf('@')
+  // 老式分享链接会把 method:pass@host:port 整段 base64（SIP002 只包 userinfo）
+  if (!main.includes('@')) {
+    const dec = decodeB64(main)
+    if (!dec || !dec.includes('@')) return null
+    main = dec
+  }
+  const at = main.lastIndexOf('@')
   if (at < 0) return null
   const userinfo = main.slice(0, at)
   const hp = hostPort(main.slice(at + 1))
@@ -267,7 +273,7 @@ function parseVmess(rest: string): SubNode | null {
   extra.push(...transportOpts(network, host, path))
   if (tls === 'tls' || tls === '1' || tls === 'true') {
     extra.push('    tls: true')
-    if (sni || host) extra.push(`    server-name: ${q(sni || host)}`)
+    if (sni || host) extra.push(`    servername: ${q(sni || host)}`)
   }
   return makeNode(get('ps'), 'vmess', server, port, extra)
 }
@@ -322,10 +328,255 @@ function parseVless(rest: string): SubNode | null {
     extra.push(`    client-fingerprint: ${q(fp || 'chrome')}`)
   } else if (security && security !== 'none') {
     extra.push('    tls: true')
-    if (sni) extra.push(`    server-name: ${q(sni)}`)
+    if (sni) extra.push(`    servername: ${q(sni)}`)
     if (fp) extra.push(`    client-fingerprint: ${q(fp)}`)
   }
   return makeNode(percentDecode(fragment), 'vless', hp.server, hp.port, extra)
+}
+
+const isOn = (v: string) => {
+  const t = v.trim().toLowerCase()
+  return t === '1' || t === 'true' || t === 'yes'
+}
+
+/** 逗号 / 竖线分隔的列表字段 → mihomo 的 YAML 列表 */
+function listOpt(key: string, raw: string): string[] {
+  const items = raw.split(/[,|]/).map((s) => s.trim()).filter(Boolean)
+  if (!items.length) return []
+  return [`    ${key}:`, ...items.map((i) => `      - ${q(i)}`)]
+}
+
+/** hysteria2 / hy2：password@host:port?sni=&insecure=&obfs=&obfs-password= */
+function parseHysteria2(rest: string): SubNode | null {
+  const hash = rest.indexOf('#')
+  let main = hash >= 0 ? rest.slice(0, hash) : rest
+  const fragment = hash >= 0 ? rest.slice(hash + 1) : ''
+  const qm = main.indexOf('?')
+  const query = qm >= 0 ? main.slice(qm + 1) : ''
+  if (qm >= 0) main = main.slice(0, qm)
+  const at = main.lastIndexOf('@')
+  if (at < 0) return null
+  const hp = hostPort(main.slice(at + 1))
+  if (!hp) return null
+  const password = percentDecode(main.slice(0, at).replace(/^[^:]*:/, ''))
+  if (!password) return null
+  const extra = [`    password: ${q(password)}`]
+  const sni = queryValue(query, 'sni') || queryValue(query, 'peer')
+  if (sni) extra.push(`    sni: ${q(sni)}`)
+  if (isOn(queryValue(query, 'insecure'))) extra.push('    skip-cert-verify: true')
+  extra.push(...listOpt('alpn', queryValue(query, 'alpn')))
+  const obfs = queryValue(query, 'obfs')
+  if (obfs && obfs.toLowerCase() !== 'none') {
+    extra.push(`    obfs: ${q(obfs)}`)
+    const obfsPwd = queryValue(query, 'obfs-password') || queryValue(query, 'obfs_password')
+    if (obfsPwd) extra.push(`    obfs-password: ${q(obfsPwd)}`)
+  }
+  return makeNode(percentDecode(fragment), 'hysteria2', hp.server, hp.port, extra)
+}
+
+/** tuic：uuid:password@host:port?sni=&alpn=&congestion_control=&udp_relay_mode= */
+function parseTuic(rest: string): SubNode | null {
+  const hash = rest.indexOf('#')
+  let main = hash >= 0 ? rest.slice(0, hash) : rest
+  const fragment = hash >= 0 ? rest.slice(hash + 1) : ''
+  const qm = main.indexOf('?')
+  const query = qm >= 0 ? main.slice(qm + 1) : ''
+  if (qm >= 0) main = main.slice(0, qm)
+  const at = main.lastIndexOf('@')
+  if (at < 0) return null
+  const userinfo = main.slice(0, at)
+  const colon = userinfo.indexOf(':')
+  const uuid = percentDecode(colon >= 0 ? userinfo.slice(0, colon) : userinfo)
+  const password = percentDecode(colon >= 0 ? userinfo.slice(colon + 1) : '')
+  const hp = hostPort(main.slice(at + 1))
+  if (!hp || !uuid) return null
+  const extra = [`    uuid: ${q(uuid)}`, `    password: ${q(password)}`]
+  const sni = queryValue(query, 'sni')
+  if (sni) extra.push(`    sni: ${q(sni)}`)
+  if (isOn(queryValue(query, 'insecure')) || isOn(queryValue(query, 'allow_insecure'))) {
+    extra.push('    skip-cert-verify: true')
+  }
+  extra.push(...listOpt('alpn', queryValue(query, 'alpn')))
+  const cc = queryValue(query, 'congestion_control') || queryValue(query, 'congestion-controller')
+  if (cc) extra.push(`    congestion-controller: ${q(cc)}`)
+  const urm = queryValue(query, 'udp_relay_mode') || queryValue(query, 'udp-relay-mode')
+  if (urm) extra.push(`    udp-relay-mode: ${q(urm)}`)
+  return makeNode(percentDecode(fragment), 'tuic', hp.server, hp.port, extra)
+}
+
+function sbStr(o: any, key: string): string {
+  const v = o?.[key]
+  if (typeof v === 'string') return v
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v)
+  return ''
+}
+
+/** sing-box transport → mihomo 传输层选项 */
+function sbTransport(o: any): string[] {
+  const tr = o?.transport
+  if (!tr) return []
+  const raw = sbStr(tr, 'type').toLowerCase()
+  if (!raw) return []
+  // httpupgrade 在 mihomo 里仍走 ws 的字段（独立 network 名会不被识别）
+  const type = raw === 'httpupgrade' ? 'ws' : raw
+  const headers = tr?.headers
+  const host = sbStr(headers, 'Host') || sbStr(headers, 'host') || sbStr(tr, 'host')
+  const path = raw === 'grpc' ? sbStr(tr, 'service_name') : sbStr(tr, 'path')
+  return transportOpts(type, host, path)
+}
+
+/** sing-box 的 tls 块 → mihomo TLS 字段；sniKey 按出站类型区分（vmess/vless 用 servername） */
+function sbTls(o: any, sniKey: 'sni' | 'servername'): string[] {
+  const tls = o?.tls
+  if (!tls || tls.enabled !== true) return []
+  const out = ['    tls: true']
+  const sni = sbStr(tls, 'server_name')
+  if (sni) out.push(`    ${sniKey}: ${q(sni)}`)
+  if (tls.insecure === true) out.push('    skip-cert-verify: true')
+  const alpn = Array.isArray(tls.alpn) ? tls.alpn.filter((x: any) => typeof x === 'string') : []
+  if (alpn.length) out.push('    alpn:', ...alpn.map((a: string) => `      - ${q(a)}`))
+  const reality = tls.reality
+  if (reality && reality.enabled === true) {
+    out.push('    reality-opts:')
+    const pbk = sbStr(reality, 'public_key')
+    if (pbk) out.push(`      public-key: ${q(pbk)}`)
+    const sid = sbStr(reality, 'short_id')
+    if (sid) out.push(`      short-id: ${q(sid)}`)
+    out.push(`    client-fingerprint: ${q(sbStr(tls?.utls, 'fingerprint') || 'chrome')}`)
+  } else {
+    const fp = sbStr(tls?.utls, 'fingerprint')
+    if (fp) out.push(`    client-fingerprint: ${q(fp)}`)
+  }
+  return out
+}
+
+/**
+ * sing-box（1.12+）订阅：只取 outbounds 里能对应到 mihomo 的真实节点。
+ * selector / urltest / direct / block / dns 不是节点，直接跳过。
+ */
+function parseSingBox(text: string): SubNode[] {
+  const body = text.trim()
+  if (!body.startsWith('{') && !body.startsWith('[')) return []
+  let doc: any
+  try {
+    doc = JSON.parse(body)
+  } catch {
+    return []
+  }
+  const list: any[] = Array.isArray(doc)
+    ? doc
+    : Array.isArray(doc?.outbounds)
+      ? doc.outbounds
+      : []
+  const nodes: SubNode[] = []
+  for (const o of list) {
+    const type = sbStr(o, 'type').toLowerCase()
+    const server = sbStr(o, 'server')
+    const port = Number(o?.server_port) || 0
+    const tag = sbStr(o, 'tag')
+    if (!server || !port) continue
+    let nodeType = ''
+    let extra: string[] = []
+    if (type === 'shadowsocks') {
+      const method = sbStr(o, 'method')
+      const password = sbStr(o, 'password')
+      // 带 plugin（obfs / v2ray-plugin）的节点没法直接映射，宁可不导入也不给个连不上的
+      if (!method || !password || o?.plugin) continue
+      nodeType = 'ss'
+      extra = [`    cipher: ${q(method)}`, `    password: ${q(password)}`, '    udp: true']
+    } else if (type === 'vmess') {
+      nodeType = 'vmess'
+      extra = [
+        `    uuid: ${q(sbStr(o, 'uuid'))}`,
+        `    alterId: ${Number(o?.alter_id) || 0}`,
+        `    cipher: ${q(sbStr(o, 'security') || 'auto')}`,
+        '    udp: true',
+      ]
+      extra.push(...sbTransport(o), ...sbTls(o, 'servername'))
+    } else if (type === 'vless') {
+      nodeType = 'vless'
+      extra = [`    uuid: ${q(sbStr(o, 'uuid'))}`, '    udp: true']
+      const flow = sbStr(o, 'flow')
+      if (flow) extra.push(`    flow: ${q(flow)}`)
+      extra.push(...sbTransport(o), ...sbTls(o, 'servername'))
+    } else if (type === 'trojan') {
+      nodeType = 'trojan'
+      extra = [`    password: ${q(sbStr(o, 'password'))}`, '    udp: true']
+      extra.push(...sbTransport(o), ...sbTls(o, 'sni'))
+    } else if (type === 'hysteria2') {
+      nodeType = 'hysteria2'
+      extra = [`    password: ${q(sbStr(o, 'password'))}`]
+      extra.push(...sbTls(o, 'sni'))
+      const obfs = o?.obfs
+      const obfsType = sbStr(obfs, 'type')
+      if (obfsType) {
+        extra.push(`    obfs: ${q(obfsType)}`)
+        const obfsPwd = sbStr(obfs, 'password')
+        if (obfsPwd) extra.push(`    obfs-password: ${q(obfsPwd)}`)
+      }
+    } else if (type === 'tuic') {
+      nodeType = 'tuic'
+      extra = [`    uuid: ${q(sbStr(o, 'uuid'))}`, `    password: ${q(sbStr(o, 'password'))}`]
+      extra.push(...sbTls(o, 'sni'))
+      const cc = sbStr(o, 'congestion_control')
+      if (cc) extra.push(`    congestion-controller: ${q(cc)}`)
+      const urm = sbStr(o, 'udp_relay_mode')
+      if (urm) extra.push(`    udp-relay-mode: ${q(urm)}`)
+    } else if (type === 'socks' || type === 'http') {
+      nodeType = type === 'socks' ? 'socks5' : 'http'
+      extra = []
+      const user = sbStr(o, 'username')
+      if (user) extra.push(`    username: ${q(user)}`)
+      const pass = sbStr(o, 'password')
+      if (pass) extra.push(`    password: ${q(pass)}`)
+      if (type === 'http') extra.push(...sbTls(o, 'sni'))
+      extra.push('    udp: true')
+    } else {
+      continue
+    }
+    nodes.push(makeNode(tag || `${server}:${port}`, nodeType, server, port, extra))
+  }
+  return nodes
+}
+
+/** 机场返回的 JSON 错误（令牌失效 / 流量用尽）比「没有可识别节点」有用得多 */
+function apiError(text: string): string | null {
+  const body = text.trim()
+  if (!body.startsWith('{')) return null
+  let v: any
+  try {
+    v = JSON.parse(body)
+  } catch {
+    return null
+  }
+  if (!v || typeof v !== 'object' || Array.isArray(v.outbounds)) return null
+  const msg = typeof v.error === 'string' ? v.error : typeof v.message === 'string' ? v.message : ''
+  if (!msg) return null
+  if (v.ok === false || v.success === false || v.status === 'error') return msg
+  return null
+}
+
+/**
+ * 通用 Base64 订阅解码（v2rayN / v2rayNG / Shadowrocket / Nekoray 的默认格式）。
+ *
+ * 不猜「像不像 base64」，而是把原文本和逐层解出来的文本**都当作候选**，
+ * 谁能解析出节点就用谁——纯文本订阅不会被误解，少数机场 base64 外套 base64
+ * 也能解到第二层。第一层是原文，所以返回顺序天然「先原文后解码」。
+ */
+function subscriptionCandidates(text: string): string[] {
+  const out = [text]
+  let cur = text
+  for (let depth = 0; depth < 2; depth++) {
+    const compact = cur.replace(/\s+/g, '')
+    if (compact.length < 16 || !/^[A-Za-z0-9+/=_-]+$/.test(compact)) break
+    const dec = decodeB64(compact)
+    if (!dec) break
+    const next = dec.trim()
+    if (!next || next === cur) break
+    out.push(next)
+    cur = next
+  }
+  return out
 }
 
 function parseProxyUri(line: string): SubNode | null {
@@ -342,6 +593,11 @@ function parseProxyUri(line: string): SubNode | null {
       return parseTrojan(rest)
     case 'vless':
       return parseVless(rest)
+    case 'hysteria2':
+    case 'hy2':
+      return parseHysteria2(rest)
+    case 'tuic':
+      return parseTuic(rest)
     case 'socks5':
     case 'socks':
     case 'http':
@@ -382,22 +638,22 @@ function parseUriLines(text: string): SubNode[] {
 }
 
 /**
- * 解析订阅文本。顺序与桌面端一致：先按时长判断是不是 base64，
- * 再依次试 Clash YAML → 分享链接。都解析不出来才算失败。
+ * 解析订阅文本。顺序与桌面端一致：先看是不是机场的 JSON 错误，
+ * 再解 Base64，然后依次试 sing-box JSON → Clash YAML → 分享链接。
  */
 export function parseSubscription(text: string): SubNode[] {
   const trimmed = (text || '').trim()
   if (!trimmed) throw new Error('订阅内容为空')
-  let decoded = trimmed
-  const looksLikeLinks = trimmed.split(/\r?\n/).some((l) => l.toLowerCase().includes('://'))
-  if (!trimmed.includes('proxies:') && !looksLikeLinks) {
-    const b = decodeB64(trimmed)
-    if (b) decoded = b
+  const candidates = subscriptionCandidates(trimmed)
+  let apiErr: string | null = null
+  for (const body of candidates) {
+    const err = apiError(body)
+    if (err && !apiErr) apiErr = err
+    let nodes = parseSingBox(body)
+    if (!nodes.length) nodes = parseYaml(body)
+    if (!nodes.length) nodes = parseUriLines(body)
+    if (nodes.length) return nodes
   }
-  let nodes = parseYaml(decoded)
-  if (!nodes.length) nodes = parseUriLines(decoded)
-  if (!nodes.length) {
-    throw new Error('订阅里没有可识别的节点（支持 Clash YAML、ss/vmess/trojan/vless/socks5/http 链接）')
-  }
-  return nodes
+  if (apiErr) throw new Error(apiErr)
+  throw new Error('订阅里没有可识别的节点（支持 Clash YAML、sing-box JSON、Base64 订阅与 ss/vmess/trojan/vless/hysteria2/tuic/socks5/http 链接）')
 }
