@@ -1034,4 +1034,41 @@ mod tests {
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0].node_type, "ss");
     }
+
+    #[test]
+    fn fetch_and_parse_over_http() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let body = STANDARD.encode(links());
+        let (tx, rx) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                match listener.accept() {
+                    Ok((mut sock, _)) => {
+                        let mut buf = [0u8; 2048];
+                        let _ = sock.read(&mut buf);
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = sock.write_all(resp.as_bytes());
+                        let _ = sock.flush();
+                    }
+                    Err(_) => break,
+                }
+            }
+            let _ = tx.send(());
+        });
+
+        let url = format!("http://127.0.0.1:{}/sub", port);
+        let nodes = fetch_and_parse(&url).expect("desktop fetch + parse");
+        assert_eq!(nodes.len(), 5);
+        assert!(nodes.iter().all(|n| n.sub_id == url));
+        drop(rx);
+    }
 }
