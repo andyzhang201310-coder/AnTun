@@ -22,15 +22,22 @@ pub struct SubNode {
 
 /// 抓取订阅。**必须是 async**：非 async 命令跑在主线程上，
 /// 抓取超时（默认 15s）期间整个窗口会「未响应」。放去阻塞线程池后界面照常响应。
+///
+/// `proxy` 是前端传入的本地混合端口（`http://127.0.0.1:7890`）。机场域名（pages.dev 等）
+/// 在国内经常直连被 SNI 阻断，必须借已建立的隧道去拉；不给候选就只能报网络错误，
+/// 表现成「点刷新没反应、节点一直是旧的」。
 #[tauri::command]
-pub async fn subscription_fetch(url: String) -> Result<Vec<SubNode>, String> {
-    tauri::async_runtime::spawn_blocking(move || fetch_and_parse(&url))
+pub async fn subscription_fetch(
+    url: String,
+    proxy: Option<String>,
+) -> Result<Vec<SubNode>, String> {
+    tauri::async_runtime::spawn_blocking(move || fetch_and_parse(&url, proxy.as_deref()))
         .await
         .map_err(|e| format!("订阅抓取异常：{}", e))?
 }
 
-fn fetch_and_parse(url: &str) -> Result<Vec<SubNode>, String> {
-    let text = fetch_text(url)?;
+fn fetch_and_parse(url: &str, proxy: Option<&str>) -> Result<Vec<SubNode>, String> {
+    let text = fetch_text(url, proxy)?;
     let mut nodes = parse_subscription(&text)?;
     for node in &mut nodes {
         node.sub_id = url.to_string();
@@ -67,9 +74,20 @@ const UA_CLASH: &str = "clash.meta/v1.19.0";
 
 /// 返回 (HTTP 状态码, 响应体)。刻意不用 `--fail`：机场的 403 响应体里通常带
 /// `{"ok":false,"error":"订阅令牌无效"}`，比「curl 退出码 22」有用得多。
-fn curl_body(url: &str, ua: &str) -> Result<(u16, String), String> {
-    let out = hidden_cmd("curl.exe")
-        .args(["-sS", "-L", "--max-time", "30", "-A", ua, "-w", "\n%{http_code}", url])
+///
+/// `proxy` 为 `None` 时显式 `--noproxy *`：不让环境里的 HTTP_PROXY 之类变量
+/// 悄悄改变「直连」的含义，两条候选路径必须各自明确。
+fn curl_body(url: &str, ua: &str, proxy: Option<&str>) -> Result<(u16, String), String> {
+    let mut cmd = hidden_cmd("curl.exe");
+    cmd.args([
+        "-sS", "-L", "--connect-timeout", "8", "--max-time", "30", "-A", ua, "-w", "\n%{http_code}",
+    ]);
+    match proxy {
+        Some(p) => cmd.args(["--proxy", p]),
+        None => cmd.args(["--noproxy", "*"]),
+    };
+    let out = cmd
+        .arg(url)
         .output()
         .map_err(|e| format!("订阅请求失败: {}", e))?;
     if !out.status.success() {
@@ -87,12 +105,9 @@ fn curl_body(url: &str, ua: &str) -> Result<(u16, String), String> {
     }
 }
 
-fn fetch_text(url: &str) -> Result<String, String> {
-    let lower = url.to_ascii_lowercase();
-    if !lower.starts_with("http://") && !lower.starts_with("https://") {
-        return Err("订阅地址需以 http:// 或 https:// 开头".into());
-    }
-    let (code, body) = curl_body(url, UA_ANTUN)?;
+/// 单次抓取（含 UA 兜底），`proxy` 为 None 表示直连。
+fn fetch_once(url: &str, proxy: Option<&str>) -> Result<String, String> {
+    let (code, body) = curl_body(url, UA_ANTUN, proxy)?;
     if !(200..300).contains(&code) {
         if let Some(msg) = api_error(&body) {
             return Err(msg);
@@ -105,7 +120,7 @@ fn fetch_text(url: &str) -> Result<String, String> {
         });
     }
     if body.trim_start().starts_with('<') {
-        if let Ok((code2, body2)) = curl_body(url, UA_CLASH) {
+        if let Ok((code2, body2)) = curl_body(url, UA_CLASH, proxy) {
             if (200..300).contains(&code2) && !body2.trim_start().starts_with('<') {
                 return Ok(body2);
             }
@@ -113,6 +128,38 @@ fn fetch_text(url: &str) -> Result<String, String> {
         return Err("订阅地址返回的是网页而不是订阅内容".into());
     }
     Ok(body)
+}
+
+/// 订阅域名在国内常被 SNI 阻断，直连会一律失败（实测 0/5）。
+/// 先走本地混合端口（隧道已建立时一定可用），失败再退回直连；
+/// 两条都失败时把「主路径」的错误带回去，避免用户看到兜底路径的空泛信息。
+fn fetch_text(url: &str, proxy: Option<&str>) -> Result<String, String> {
+    let lower = url.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return Err("订阅地址需以 http:// 或 https:// 开头".into());
+    }
+    let mut first_err: Option<String> = None;
+    let mut routes: Vec<Option<&str>> = Vec::with_capacity(2);
+    if let Some(p) = proxy {
+        routes.push(Some(p));
+    }
+    routes.push(None);
+    for route in routes {
+        match fetch_once(url, route) {
+            Ok(body) => return Ok(body),
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+    }
+    // 两条路都不通时补一句可执行的动作：机场域名被 SNI 阻断很常见，
+    // 用户看到「handshake failed」只会以为是软件坏了。
+    Err(format!(
+        "{}；若订阅域名被阻断，请先连接任意可用节点后再刷新",
+        first_err.unwrap_or_else(|| "订阅下载失败：网络错误".into())
+    ))
 }
 
 fn decode_b64(input: &str) -> Option<Vec<u8>> {
@@ -1176,7 +1223,7 @@ mod tests {
         });
 
         let url = format!("http://127.0.0.1:{}/sub", port);
-        let nodes = fetch_and_parse(&url).expect("desktop fetch + parse");
+        let nodes = fetch_and_parse(&url, None).expect("desktop fetch + parse");
         assert_eq!(nodes.len(), 5);
         assert!(nodes.iter().all(|n| n.sub_id == url));
         drop(rx);

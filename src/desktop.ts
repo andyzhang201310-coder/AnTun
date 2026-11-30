@@ -224,7 +224,8 @@ declare global {
       setAutoStart: (enabled: boolean) => Promise<boolean>
       getAutoStart: () => Promise<boolean>
       appInfo: () => Promise<AppInfo>
-      subscriptionFetch: (url: string) => Promise<SubNode[]>
+      /** 抓取订阅。proxy 传本地混合端口：机场域名直连常被阻断，需要借隧道拉取 */
+      subscriptionFetch: (url: string, proxy?: string) => Promise<SubNode[]>
       subscriptionParse: (content: string) => Promise<SubNode[]>
       notifyStatus: (connected: boolean) => Promise<void>
       adBlockInfo: () => Promise<{ count: number; samples: string[] }>
@@ -304,7 +305,8 @@ export function initDesktopBridge() {
     setAutoStart: (enabled) => invoke<boolean>('set_autostart', { enabled }),
     getAutoStart: () => invoke<boolean>('get_autostart'),
     appInfo: () => invoke<AppInfo>('app_info'),
-    subscriptionFetch: (url) => invoke<SubNode[]>('subscription_fetch', { url }),
+    // proxy 显式传 null 而不是省略：Tauri 侧 Option<String> 收到 null 就是 None
+    subscriptionFetch: (url, proxy) => invoke<SubNode[]>('subscription_fetch', { url, proxy: proxy ?? null }),
     subscriptionParse: (content) => invoke<SubNode[]>('subscription_parse', { content }),
     notifyStatus: (connected) => invoke<void>('notify_status', { connected }),
     // 广告拦截清单信息（条数 + 样例），规则页展示用；以 Rust 里的清单为唯一来源

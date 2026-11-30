@@ -18,6 +18,11 @@ export function ModesPage() {
   const [subName, setSubName] = useState('')
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  /** 正在刷新的订阅 id：让对应那一行单独转圈，而不是所有行一起 */
+  const [refreshingId, setRefreshingId] = useState<string | null>(null)
+  /** 刷新结果必须显示在订阅列表卡片里 —— 原来只有页面上方的导入区有提示，
+      点列表里的刷新按钮后什么都看不到，看着像「点了没反应」 */
+  const [listMsg, setListMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [testing, setTesting] = useState(false)
   const [progress, setProgress] = useState({ done: 0, total: 0 })
   const [testMsg, setTestMsg] = useState<{ ok: boolean; text: string } | null>(null)
@@ -39,9 +44,17 @@ export function ModesPage() {
    * 桌面端 Rust 一次调用就返回节点数组；Android 只原生负责「把文本抓回来」
    * （WebView 里 fetch 会被 CORS 挡住，原生 HTTP 没有这个限制），解析交给
    * shared 的 parseSubscription，两端产出格式完全一致。
+   *
+   * 机场域名（pages.dev 之类）直连会被 SNI 阻断，实测直连 0/5 全失败，
+   * 所以隧道在跑时把本地混合端口一起传给 Rust，让它先走隧道再退回直连。
    */
+  const localProxy = (): string | undefined => {
+    const st = useStore.getState()
+    if (!st.conn.connected) return undefined
+    return `http://127.0.0.1:${st.settings.mixedPort || 7890}`
+  }
   const fetchNodes = async (url: string): Promise<SubNode[]> => {
-    const r = await desk.subscriptionFetch(url)
+    const r = await desk.subscriptionFetch(url, localProxy())
     return typeof r === 'string' ? parseSubscription(r) : (r as SubNode[])
   }
   const parseNodes = async (text: string): Promise<SubNode[]> => {
@@ -88,21 +101,55 @@ export function ModesPage() {
   }
 
   const refresh = async (sub: Subscription) => {
-    setBusy(true)
-    setMsg(null)
+    if (refreshingId) return
+    setRefreshingId(sub.id)
+    setListMsg(null)
     try {
       if (!desk?.isDesktop) throw new Error(t('desktopOnly'))
       const nodes = await fetchNodes(sub.url)
       if (!nodes?.length) throw new Error(t('subscriptionEmpty'))
       const scoped = nodes.map((n: any) => ({ ...n, subId: sub.id }))
-      store.setSubNodes([...store.subNodes.filter((n) => n.subId !== sub.id), ...scoped])
+      const before = useStore.getState()
+      const prevId = before.settings.frontNodeId
+      const prevNode = before.subNodes.find((n) => n.id === prevId)
+      store.setSubNodes([...before.subNodes.filter((n) => n.subId !== sub.id), ...scoped])
       store.addSubscription({ ...sub, updatedAt: Date.now() })
-      setMsg({ ok: true, text: t('subscriptionImported', { n: scoped.length }) })
+      // 节点 id 由名字派生，订阅换内容后原选中项可能已经不存在；
+      // 不重选的话下次连接会直接报「订阅模式尚未选择前置节点」。
+      // 能按名字找回同一个出口就找回，找不到再退到第一个。
+      if (!scoped.some((n) => n.id === prevId) && prevNode
+        && (prevNode.subId === sub.id || prevNode.subId === sub.url)) {
+        const pick = scoped.find((n) => n.name === prevNode.name) ?? scoped[0]
+        store.setSetting('frontNodeId', pick.id)
+        store.log('INFO', `subscription refresh: 原节点已不在列表，改选 ${pick.name}`)
+      }
+      const connectedNow = useStore.getState().conn.connected
+      setListMsg({
+        ok: true,
+        text: t('subRefreshOk', { n: scoped.length }) + (connectedNow ? ` · ${t('subRefreshReconnect')}` : ''),
+      })
+      store.log('INFO', `subscription refreshed: ${sub.name} (${scoped.length} nodes)`)
+      store.addHistory(`subscription refresh ${sub.name}: ${scoped.length} nodes`)
     } catch (e: any) {
-      setMsg({ ok: false, text: `${t('subscriptionFailed')}: ${e.message}` })
+      const text = e?.message || String(e)
+      setListMsg({ ok: false, text: `${t('subRefreshFail')}${text}` })
+      store.log('ERROR', `subscription refresh failed: ${sub.name} · ${text}`)
     } finally {
-      setBusy(false)
+      setRefreshingId(null)
     }
+  }
+
+  /** 删除订阅后如果当前前置节点属于它，必须重新指一个，否则连接会报错 */
+  const removeSub = (sub: Subscription) => {
+    if (!window.confirm(t('deleteSubConfirm', { name: sub.name }))) return
+    const before = useStore.getState().settings.frontNodeId
+    store.removeSubscription(sub.id)
+    const after = useStore.getState()
+    const stillValid = after.subNodes.some((n) => n.id === before)
+      || after.savedNodes.some((n) => n.id === before)
+    if (!stillValid) store.setSetting('frontNodeId', after.subNodes[0]?.id ?? '')
+    store.log('INFO', `subscription removed: ${sub.name}`)
+    setListMsg(null)
   }
 
   // 离开页面时确保测速核心被杀掉，避免孤儿进程
@@ -326,24 +373,30 @@ export function ModesPage() {
               <div key={sub.id} className="sub-row">
                 <span className="sub-name mono strong" title={sub.name}>{sub.name}</span>
                 <button
-                  className="icon-btn" onClick={() => void refresh(sub)} disabled={busy}
+                  className="icon-btn" onClick={() => void refresh(sub)}
+                  disabled={refreshingId !== null || busy}
                   title={t('refreshSub')} aria-label={t('refreshSub')}
                 >
-                  <RefreshCw size={14} className={busy ? 'spin' : ''} />
+                  <RefreshCw size={14} className={refreshingId === sub.id ? 'spin' : ''} />
                 </button>
                 <button
                   className="icon-btn danger" title={t('deleteSub')} aria-label={t('deleteSub')}
-                  onClick={() => {
-                    if (!window.confirm(t('deleteSubConfirm', { name: sub.name }))) return
-                    store.removeSubscription(sub.id)
-                    store.log('INFO', `subscription removed: ${sub.name}`)
-                  }}
+                  onClick={() => removeSub(sub)}
                 >
                   <Trash2 size={14} />
                 </button>
               </div>
             )) : (
               <div className="muted" style={{ padding: 24, textAlign: 'center', fontSize: 12 }}>{t('noSubscription')}</div>
+            )}
+            {listMsg && (
+              <div
+                style={{ display: 'flex', alignItems: 'flex-start', gap: 6, marginTop: 10, fontSize: 12, lineHeight: 1.5,
+                  color: listMsg.ok ? 'var(--success)' : 'var(--danger)' }}
+              >
+                {listMsg.ok ? <Check size={13} style={{ marginTop: 2, flexShrink: 0 }} /> : <AlertCircle size={13} style={{ marginTop: 2, flexShrink: 0 }} />}
+                <span style={{ wordBreak: 'break-word' }}>{listMsg.text}</span>
+              </div>
             )}
           </Card>
 
