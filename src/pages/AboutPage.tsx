@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ShieldCheck, ExternalLink, Rocket, RefreshCw, Download } from 'lucide-react'
 import { useStore } from '../store'
+import { engineDisconnect } from '../engine/useEngine'
 import { tr } from '../i18n'
 import { Card } from '../components/ui'
 import { formatBytes } from '../backup'
@@ -41,6 +42,8 @@ export function AboutPage() {
   const t = (k: string, vars?: Record<string, string | number>) => tr(k, store.settings.lang, vars)
   const isDesk = !!(window as any).AnTunDesktop?.isDesktop
   const isAndroid = /Android/i.test(navigator.userAgent)
+  // 隧道是否占用中：不再拿它禁用更新按钮，只用来切换按钮文案（点了会自动断开）
+  const liveConn = store.conn.connected || store.conn.connecting
   // Android 桥接层伪装成 AnTunDesktop，所以这里不能只看 isDesk：
   // 真机与模拟器 UA 都带 Android，必须让「关于」页的更新卡片在手机上也能用。
   const canUpdate = isDesk || isAndroid
@@ -86,9 +89,19 @@ export function AboutPage() {
 
   const checkAppUpdate = () => runCheck(false)
 
+  /**
+   * 应用自更新。
+   *
+   * 以前按钮在「已连接 / 连接中」时直接禁用，只挂一句「更新前请断开连接」的 title ——
+   * 用户正靠这个连接上网，等于这条更新路径永远走不通。现在改成点了自动拆隧道：
+   * 安装器会杀掉本进程，走不到退出钩子，代理快照必须在这里先还原，
+   * 否则装完系统代理仍指向一个已经没了的本地端口，表现为「装完就没网」。
+   */
   const installAppUpdate = async () => {
     const desk = (window as any).AnTunDesktop
     if (!desk?.appUpdateInstall) return
+    const live = useStore.getState().conn
+    const wasLive = live.connected || live.connecting
     setAppBusy('install')
     setAppMsg(null)
     setAppProgress({
@@ -96,6 +109,11 @@ export function AboutPage() {
       message: isAndroid ? t('appUpdateDownloadingAndroid') : t('appInstalling'),
     })
     try {
+      if (wasLive) {
+        // total 给 0：断开阶段还没有下载量，确定态进度条会僵在 0%，看起来像卡住
+        setAppProgress({ phase: 'preparing', downloaded: 0, total: 0, message: t('appUpdateDisconnecting') })
+        await engineDisconnect()
+      }
       const res: any = await desk.appUpdateInstall()
       // Android 的返回体里带 ok / needsPermission / message：
       // 系统安装权限没开时原生会先跳设置页，这里必须把原因说清楚，不能显示「安装成功」。
@@ -107,7 +125,11 @@ export function AboutPage() {
     } catch (e: any) {
       setAppProgress(null)
       const message = e?.message || String(e)
-      setAppMsg({ ok: false, text: t('appUpdateFail', { msg: message }) })
+      // 连接是被这次更新主动断掉的，失败后要明确告诉用户可以重连，别让用户以为网络坏了
+      setAppMsg({
+        ok: false,
+        text: wasLive ? t('appUpdateFailDisconnected', { msg: message }) : t('appUpdateFail', { msg: message }),
+      })
       store.log('ERROR', `app update failed: ${message}`)
     } finally {
       setAppBusy(null)
@@ -182,9 +204,13 @@ export function AboutPage() {
             <RefreshCw size={14} />{appBusy === 'check' ? t('appChecking') : t('appCheckUpdate')}
           </button>
           <button className="btn btn-primary btn-sm"
-            disabled={!canUpdate || appBusy !== null || !appUpdate?.available || store.conn.connected || store.conn.connecting}
-            onClick={installAppUpdate} title={t('appUpdateDisconnectFirst')}>
-            <Download size={14} />{appBusy === 'install' ? t('appInstalling') : t('appUpdateNow')}
+            disabled={!canUpdate || appBusy !== null || !appUpdate?.available}
+            onClick={installAppUpdate}
+            title={liveConn ? t('appUpdateWillDisconnect') : t('appUpdateNow')}>
+            <Download size={14} />
+            {appBusy === 'install'
+              ? t('appInstalling')
+              : liveConn ? t('appUpdateDisconnectAndInstall') : t('appUpdateNow')}
           </button>
         </div>
         {appMsg && (

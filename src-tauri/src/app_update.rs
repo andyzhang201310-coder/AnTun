@@ -266,10 +266,18 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// 写一个「等主进程退出 → 静默安装 → 由 NSIS /R 自动重启」的临时脚本。
+/// 写一个「等主进程退出 → 静默安装 → 重新拉起应用」的临时脚本。
+///
+/// 以前这里给 NSIS 传 `/S /R`，指望 `/R` 自动重启。实测（1.9.7 装机验证）：
+/// 安装确实完成、文件已替换成新版本，但 `/R` 不是 Tauri NSIS 模板认的参数，
+/// 进程不会回来 —— 用户点完更新，应用直接消失，得自己去开始菜单再点一次。
+/// 现在改成安装器退出后由脚本显式启动 exe，装完即回到界面。
 fn launch_installer(app: &AppHandle, installer: &Path) -> Result<(), String> {
     let pid = std::process::id();
     let setup = ps_quote(&installer.to_string_lossy());
+    // 当前 exe 就是安装目录里的 antun.exe；安装包会覆盖同一个路径，重启它即是新版本
+    let app_exe = std::env::current_exe().map_err(|e| format!("获取程序路径失败: {}", e))?;
+    let app_exe = ps_quote(&app_exe.to_string_lossy());
     let log = app_dir(app)?.join("update.log");
     let log = ps_quote(&log.to_string_lossy());
     let script_path = app_dir(app)?.join("updater-helper.ps1");
@@ -277,20 +285,28 @@ fn launch_installer(app: &AppHandle, installer: &Path) -> Result<(), String> {
         "$ErrorActionPreference = 'Stop'\n\
          $targetPid = {pid}\n\
          $setup = '{setup}'\n\
+         $appExe = '{app_exe}'\n\
          $logPath = '{log}'\n\
          try {{\n\
            $deadline = (Get-Date).AddSeconds(20)\n\
            while ((Get-Process -Id $targetPid -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {{ Start-Sleep -Milliseconds 200 }}\n\
            Start-Sleep -Milliseconds 500\n\
-           $proc = Start-Process -FilePath $setup -ArgumentList '/S','/R' -PassThru -Wait\n\
+           $proc = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait\n\
            \"update install exit=$($proc.ExitCode) at $(Get-Date -Format o)\" | Out-File -LiteralPath $logPath -Append -Encoding utf8\n\
+           Start-Sleep -Milliseconds 800\n\
+           if (Test-Path -LiteralPath $appExe) {{\n\
+             Start-Process -FilePath $appExe | Out-Null\n\
+             \"update relaunch $appExe at $(Get-Date -Format o)\" | Out-File -LiteralPath $logPath -Append -Encoding utf8\n\
+           }} else {{\n\
+             \"update relaunch skipped: $appExe missing\" | Out-File -LiteralPath $logPath -Append -Encoding utf8\n\
+           }}\n\
          }} catch {{\n\
            \"update install error=$_\" | Out-File -LiteralPath $logPath -Append -Encoding utf8\n\
          }} finally {{\n\
            Remove-Item -LiteralPath $setup -Force -ErrorAction SilentlyContinue\n\
            Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\n\
          }}\n",
-        pid = pid, setup = setup, log = log
+        pid = pid, setup = setup, app_exe = app_exe, log = log
     );
     std::fs::write(&script_path, script).map_err(|e| format!("写入更新脚本失败: {}", e))?;
     let script_arg = script_path.to_string_lossy().to_string();
@@ -343,12 +359,30 @@ pub async fn app_update_install(app: AppHandle) -> Result<AppUpdateInfo, String>
         .map_err(|e| format!("更新任务异常：{}", e))?
 }
 
-fn install_blocking(app: AppHandle) -> Result<AppUpdateInfo, String> {
-    {
-        let state = app.state::<crate::core::CoreState>();
-        if crate::core::is_running(&state) {
-            return Err("请先断开当前连接再更新应用".into());
+/// 等核心进程真正退出。
+///
+/// 前端点「断开并更新」时会先调 `engineDisconnect()`，但适配器停掉 mihomo 是异步的，
+/// 紧接着就进到这里时进程可能还活着。直接判 `is_running` 会撞上这个竞态，
+/// 用户明明刚断开却被告知「请先断开连接」。这里给最多 5 秒的收敛窗口。
+fn wait_core_idle(app: &AppHandle, max_wait: Duration) -> bool {
+    let deadline = std::time::Instant::now() + max_wait;
+    loop {
+        {
+            let state = app.state::<crate::core::CoreState>();
+            if !crate::core::is_running(&state) {
+                return true;
+            }
         }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+}
+
+fn install_blocking(app: AppHandle) -> Result<AppUpdateInfo, String> {
+    if !wait_core_idle(&app, Duration::from_secs(5)) {
+        return Err("核心仍在运行，请断开连接后重试".into());
     }
 
     let manifest = read_manifest()?;
@@ -359,6 +393,19 @@ fn install_blocking(app: AppHandle) -> Result<AppUpdateInfo, String> {
 
     let work_dir = app_dir(&app)?.join("app-update");
     std::fs::create_dir_all(&work_dir).map_err(|e| format!("创建更新目录失败: {}", e))?;
+    // 清掉上一轮残留的安装包：每个 23 MB，装完不删会一直堆着
+    if let Ok(entries) = std::fs::read_dir(&work_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_exe = path
+                .extension()
+                .map(|e| e.eq_ignore_ascii_case("exe"))
+                .unwrap_or(false);
+            if is_exe {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
     let installer = work_dir.join(&manifest.asset.name);
 
     emit_progress(&app, "downloading", 0, manifest.asset.size, "开始下载安装包");

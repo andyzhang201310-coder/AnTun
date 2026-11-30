@@ -42,7 +42,12 @@ const CLEARED_CONN: Partial<ConnState> = {
   up: 0, down: 0, upRate: 0, downRate: 0, session: '',
 }
 
-async function engineDisconnect(): Promise<void> {
+/**
+ * 断开连接并还原系统代理。
+ * 导出给「关于 → 应用更新」用：安装包覆盖安装前必须先把隧道拆掉，
+ * 否则 %APPDATA% 里的代理快照不会被还原，装完系统代理还指着一个已经没了的端口。
+ */
+export async function engineDisconnect(): Promise<void> {
   const s = useStore.getState()
   s.log('INFO', 'disconnect -> restore proxy snapshot')
   const adapter = engineAdapter
