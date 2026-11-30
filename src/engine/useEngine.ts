@@ -506,11 +506,26 @@ async function probeSubNodesImpl(): Promise<number> {
 // ============ 自动测速选优（全局单例） ============
 /**
  * 每隔 `autoProbeMin` 分钟测一轮订阅节点，把延迟最低的设为前置节点。
- * - 已连接：切到新节点会重连一次（否则隧道还走在旧节点上）；节点没变就不动，避免无谓断流。
- * - 未连接：只更新首选节点，不擅自建链。
- * - 安卓测速要独占进程内内核，已连接时先断开、测完自动连回。
+ *
+ * 行为约定：
+ * 1. **测速不打断连接**：桌面端测速走独立内核（端口现分配），现有隧道照常跑；
+ *    只有安卓因为内核进程内独占，必须先停隧道才能测。
+ * 2. 测完再决定是否切换：最优节点就是当前节点时完全不动，省掉一次无意义的断流。
+ * 3. 切换带看门狗：新节点在 `autoSwitchWaitSec` 秒内没连上，按延迟顺序换下一个
+ *    优选节点，最多试 `AUTO_SWITCH_CANDIDATES` 个；全失败则回退原节点再连一次。
+ * 4. 未连接时只更新首选节点，不擅自建链。
  */
 const AUTO_PROBE_TICK_MS = 20_000
+/** 切换失败时最多往下试几个优选节点（含首选） */
+const AUTO_SWITCH_CANDIDATES = 3
+/**
+ * 切换时连不上的节点，冷却 10 分钟不再作为切换目标。
+ * 否则每个测速周期都会为了让「延迟最低」而断开去试同一个连不上的节点，
+ * 每轮白等一个 timeout，用户看到的就是「每隔几分钟断一次」。
+ * 测速仍会测它（数据照常展示），只是排序时跳过。
+ */
+const SWITCH_COOL_DOWN_MS = 10 * 60_000
+const switchCoolDown = new Map<string, number>()
 let autoProbeTimer: number | null = null
 let autoProbeBusy = false
 /** 上次自动测速时间；循环启动时置为当前时刻，保证首次运行在一个完整间隔之后 */
@@ -522,24 +537,78 @@ function startAutoProbeLoop() {
   autoProbeTimer = window.setInterval(() => { void autoProbeTick(false) }, AUTO_PROBE_TICK_MS)
 }
 
-/** 在测通（delay > 0）的节点里挑延迟最低的；延迟相同则挑上次测速更快的 */
-function pickFastestNode(): SubNode | null {
+/** 本轮测通的节点，按延迟升序（延迟相同看上次测速更快者），取前 limit 个作切换候选 */
+function rankedFastNodes(limit = AUTO_SWITCH_CANDIDATES): SubNode[] {
   const s = useStore.getState()
-  let best: SubNode | null = null
-  let bestDelay = Number.POSITIVE_INFINITY
-  let bestSpeed = -1
+  const now = Date.now()
+  const scored: { node: SubNode; delay: number; speed: number }[] = []
   for (const n of s.subNodes) {
     const st = s.nodeStats[n.id]
     const delay = st?.delay ?? -1
     if (delay <= 0) continue
-    const speed = st?.speed ?? 0
-    if (delay < bestDelay || (delay === bestDelay && speed > bestSpeed)) {
-      best = n
-      bestDelay = delay
-      bestSpeed = speed
-    }
+    const cooledUntil = switchCoolDown.get(n.id)
+    if (cooledUntil && cooledUntil > now) continue
+    scored.push({ node: n, delay, speed: st?.speed ?? 0 })
   }
-  return best
+  scored.sort((a, b) => a.delay - b.delay || b.speed - a.speed)
+  return scored.slice(0, limit).map((x) => x.node)
+}
+
+/** 切换等待时间，夹到 5–180 秒，避免旧配置里存着 0 或离谱数值 */
+function switchWaitSec(): number {
+  const raw = Number(useStore.getState().settings.autoSwitchWaitSec)
+  if (!Number.isFinite(raw) || raw <= 0) return 30
+  return Math.min(180, Math.max(5, Math.round(raw)))
+}
+
+/**
+ * 切到指定节点并在 `waitSec` 秒内确认连通。
+ *
+ * engineConnect 自己是「一次连不上就报错」，这里要的是「等不起就换人」，
+ * 所以用竞速取超时：超时后必须显式取消，否则那条链路还占着 in-flight 锁，
+ * 下一次连接会被直接吞掉（表现为「切了但没反应」）。
+ */
+async function connectNodeWithin(node: SubNode, waitSec: number): Promise<boolean> {
+  const s = useStore.getState()
+  s.setSetting('frontNodeId', node.id)
+  if (useStore.getState().conn.connected) await engineDisconnect()
+  let timer: number | undefined
+  const guarded = new Promise<boolean>((resolve) => {
+    timer = window.setTimeout(() => resolve(false), waitSec * 1000)
+  })
+  const attempt = engineConnect().catch(() => false)
+  const ok = await Promise.race([attempt, guarded])
+  if (timer !== undefined) window.clearTimeout(timer)
+  if (ok) {
+    switchCoolDown.delete(node.id)
+    return true
+  }
+  const st = useStore.getState()
+  switchCoolDown.set(node.id, Date.now() + SWITCH_COOL_DOWN_MS)
+  st.log('WARN', `auto switch: ${node.name} 在 ${waitSec}s 内未连通，冷却 ${Math.round(SWITCH_COOL_DOWN_MS / 60000)} 分钟并换下一个优选节点`)
+  st.addHistory(`switch timeout: ${node.name}`, false)
+  await engineCancel()
+  await waitForConnectIdle(8000)
+  return useStore.getState().conn.connected
+}
+
+/**
+ * 按候选顺序逐个尝试，连上第一个能用的就停。
+ * 全部候选都失败时退回原来的节点再连一次，至少别让用户彻底断网。
+ */
+async function switchToBestNode(candidates: SubNode[], waitSec: number): Promise<SubNode | null> {
+  const prevId = useStore.getState().settings.frontNodeId
+  for (const node of candidates) {
+    if (await connectNodeWithin(node, waitSec)) return node
+  }
+  const s = useStore.getState()
+  const prev = s.subNodes.find((n) => n.id === prevId)
+  if (prev && !candidates.some((n) => n.id === prev.id)) {
+    s.log('WARN', `auto switch: ${candidates.length} 个优选节点均未连通，回退原节点 ${prev.name}`)
+    s.addHistory(`switch fallback -> ${prev.name}`, false)
+    if (await connectNodeWithin(prev, waitSec)) return prev
+  }
+  return null
 }
 
 async function autoProbeTick(force: boolean): Promise<number> {
@@ -556,27 +625,52 @@ async function autoProbeTick(force: boolean): Promise<number> {
   const isAndroid = /Android/i.test(navigator.userAgent)
   const wasConnected = s.conn.connected
   const prevId = s.settings.frontNodeId
+  const waitSec = switchWaitSec()
   let ok = 0
   try {
+    // 安卓内核进程内独占：测速必须让出内核，只能先停隧道（桌面端测速核心独立，不碰现有链路）
     if (wasConnected && isAndroid) {
-      s.log('INFO', 'auto probe: 安卓测速需独占内核，先临时断开隧道')
+      s.log('INFO', 'auto probe: 安卓测速需独占内核，临时停隧道，测完按最优节点连回')
       await engineDisconnect()
       resetTraffic()
     }
     ok = await probeSubNodesImpl()
-    const best = pickFastestNode()
-    const switched = !!best && best.id !== prevId
-    if (!best) {
-      s.log('WARN', 'auto probe: 全部节点未测通，保持当前选择')
-    } else if (switched) {
-      const delay = useStore.getState().nodeStats[best.id]?.delay ?? 0
-      useStore.getState().setSetting('frontNodeId', best.id)
-      useStore.getState().log('INFO', `auto probe: 切到最低延迟节点 ${best.name} (${delay}ms)`)
-      useStore.getState().addHistory(`auto probe -> ${best.name} ${delay}ms`)
+    const ranked = rankedFastNodes()
+    if (!ranked.length) {
+      // 分清「一个都没测通」和「测通了但都在冷却期」：后者不该重复断开去试
+      if (ok > 0) s.log('WARN', 'auto probe: 优选节点均在切换冷却期，保持当前连接')
+      else s.log('WARN', 'auto probe: 全部节点未测通，保持当前选择')
+      // 刚才为测速停掉的隧道要连回去，否则「测速完就断网」
+      if (wasConnected && isAndroid) await engineConnect()
+      return ok
     }
-    // 安卓上刚才是为了测速主动断的，必须连回去；
-    // 桌面端测速用的是独立内核，只有真的换了节点才需要重连
-    if (wasConnected && (isAndroid || switched)) await engineConnect()
+    const st = useStore.getState()
+    if (!wasConnected) {
+      // 未连接：只更新首选节点，不擅自建链
+      const best = ranked[0]
+      if (best.id !== prevId) {
+        st.setSetting('frontNodeId', best.id)
+        st.log('INFO', `auto probe: 首选节点更新为 ${best.name}（${st.nodeStats[best.id]?.delay ?? 0}ms）`)
+      }
+      return ok
+    }
+    const bestDelay = st.nodeStats[ranked[0].id]?.delay ?? 0
+    // 最优就是当前节点且隧道还在：什么都不做，避免每轮都断流一次
+    if (ranked[0].id === prevId && st.conn.connected) {
+      st.log('INFO', `auto probe: 当前节点仍是最优（${bestDelay}ms），保持连接`)
+      return ok
+    }
+    st.log('INFO', `auto probe: 最优 ${ranked[0].name}（${bestDelay}ms），开始切换，最多等 ${waitSec}s`)
+    st.addHistory(`auto switch -> ${ranked[0].name} ${bestDelay}ms`)
+    const chosen = await switchToBestNode(ranked, waitSec)
+    const final = useStore.getState()
+    if (chosen) {
+      final.log('INFO', `auto switch: 已连上 ${chosen.name}（${final.nodeStats[chosen.id]?.delay ?? 0}ms）`)
+      final.addHistory(`auto switch ok: ${chosen.name}`)
+    } else {
+      final.log('ERROR', `auto switch: ${ranked.length} 个优选节点均未在 ${waitSec}s 内连通`)
+      final.addHistory('auto switch failed', false)
+    }
   } catch (e: any) {
     s.log('ERROR', `auto probe failed: ${e?.message || e}`)
   } finally {

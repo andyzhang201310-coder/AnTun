@@ -40,6 +40,7 @@ const DEFAULT_SETTINGS: Settings = {
   autoConnect: false,
   autoProbe: false,
   autoProbeMin: 5,
+  autoSwitchWaitSec: 30,
   autoStart: false,
   rememberPage: true,
   timeoutSec: 30,

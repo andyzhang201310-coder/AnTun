@@ -377,6 +377,13 @@ export function SettingsPage() {
     if (!Number.isNaN(n) && n >= 0 && n <= 65535) store.setSetting(k, n)
   }
 
+  /** 切换等待时间：只接受 1–180 之间的输入，边界值由引擎再夹一次 */
+  const setSwitchWait = (v: string) => {
+    const n = Number(v)
+    if (!Number.isFinite(n) || n <= 0 || n > 180) return
+    store.setSetting('autoSwitchWaitSec', Math.round(n))
+  }
+
   /** 手动跑一轮「测速 + 选最优」，用于确认功能可用（自动循环在 useEngine 里） */
   const probeNow = async () => {
     setProbeBusy(true)
@@ -421,6 +428,27 @@ export function SettingsPage() {
                 <option key={m} value={m}>{t('autoProbeEvery', { n: m })}</option>
               ))}
             </select>
+          }
+        />
+        <FieldRow
+          title={t('autoProbeSwitchWait')}
+          desc={t('autoProbeSwitchWaitHint')}
+          disabled={!s.autoProbe}
+          control={
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <input
+                className="input"
+                type="number"
+                min={1}
+                max={180}
+                step={5}
+                value={s.autoSwitchWaitSec}
+                disabled={!s.autoProbe}
+                onChange={(e) => setSwitchWait(e.target.value)}
+                style={{ width: 80 }}
+              />
+              <span style={{ fontSize: 12, color: 'var(--text-2)' }}>{t('autoProbeSecUnit')}</span>
+            </div>
           }
         />
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 4 }}>

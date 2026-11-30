@@ -148,6 +148,8 @@ export interface Settings {
   autoProbe: boolean
   /** 自动测速间隔（分钟），默认 5 */
   autoProbeMin: number
+  /** 自动切换节点后等待连通的时间（秒），超时即换下一个优选节点，默认 30 */
+  autoSwitchWaitSec: number
   autoStart: boolean
   rememberPage: boolean
   timeoutSec: number
