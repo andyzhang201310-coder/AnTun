@@ -196,6 +196,24 @@ fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app_dir(app)?.join("config.yaml"))
 }
 
+/// 内核输出日志：连接失败时这是唯一能看出根因的地方（此前一律丢进 null）。
+/// 每次连接覆盖写入，避免无限增长；只保留本次会话。
+fn core_log_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app_dir(app)?.join("core.log"))
+}
+
+/// 读取内核日志末尾若干行，用于把真实失败原因带回前端。
+fn core_log_tail(app: &AppHandle, max_lines: usize) -> String {
+    let Ok(path) = core_log_path(app) else { return String::new() };
+    let Ok(text) = std::fs::read_to_string(&path) else { return String::new() };
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter(|l| l.contains("error") || l.contains("fatal") || l.contains("warn") || l.contains("failed"))
+        .collect();
+    lines[lines.len().saturating_sub(max_lines)..].join(" | ")
+}
+
 fn proxy_snapshot_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app_dir(app)?.join("proxy-snapshot.json"))
 }
@@ -606,6 +624,27 @@ fn stop_child(state: &CoreState) {
         }
     }
     close_job(state);
+}
+
+/// 结束与本 App 同路径的所有残留 mihomo 进程（不动用户自己装的其它内核）。
+///
+/// 只按 exe 完整路径匹配，避免误杀用户正在用的别的代理客户端。
+fn kill_stale_core(app: &AppHandle) {
+    let Ok(exe) = core_path(app) else { return };
+    let pids = crate::appicon::pids_with_exe(&exe);
+    if pids.is_empty() {
+        return;
+    }
+    for pid in pids {
+        let _ = proxy_free_command("taskkill.exe")
+            .args(["/F", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    // 给系统一点时间回收监听套接字，避免紧接着的绑定撞上 TIME_WAIT
+    std::thread::sleep(Duration::from_millis(400));
 }
 
 /// 把核心进程放进「随主进程一起结束」的 Job 对象。
@@ -1641,6 +1680,10 @@ fn attempt_connect(
     // 1. 先把之前的核心停掉并还原系统代理，避免端口冲突与旧代理残留
     stop_child(state);
     let _ = restore_system_proxy(app);
+    // 1.1 再清一次「不在 state 里的同名残留」：上次进程被杀、或升级覆盖安装时，
+    // 旧核心可能活下来继续占着混合端口。新核心绑不上就会静默退出，
+    // 表面现象是出口探测一直超时，根因全被掩盖。
+    kill_stale_core(app);
 
     // 1.2 TUN 全局模式的前置条件：提权 + wintun 驱动。都在动手之前判掉，
     // 免得已经拉起 Psiphon、写了一半配置才发现建不了网卡。
@@ -1718,13 +1761,28 @@ fn attempt_connect(
     if is_cancelled(app) {
         return Err(CANCELLED.into());
     }
-    let child = proxy_free_command(&exe)
-        .args(["-f", cfg_path.to_string_lossy().as_ref()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("启动核心: {}", e))?;
+    // 内核的 stdout/stderr 落到 core.log：配置非法、端口占用、节点握手失败
+    // 都会在这里留痕。以前一律 Stdio::null()，出问题只能看到「出口探测超时」。
+    let log_file = core_log_path(app)
+        .ok()
+        .and_then(|p| std::fs::File::create(p).ok());
+    let mut cmd = proxy_free_command(&exe);
+    cmd.args(["-f", cfg_path.to_string_lossy().as_ref()]).stdin(Stdio::null());
+    match log_file {
+        Some(f) => {
+            let f2 = f.try_clone().ok();
+            cmd.stdout(Stdio::from(f));
+            if let Some(f2) = f2 {
+                cmd.stderr(Stdio::from(f2));
+            } else {
+                cmd.stderr(Stdio::null());
+            }
+        }
+        None => {
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+    }
+    let child = cmd.spawn().map_err(|e| format!("启动核心: {}", e))?;
     // 核心进程加入 Job：主程序异常退出时由系统一并结束，避免残留占用端口
     let job = bind_child_to_job(&child);
     if let Ok(mut guard) = state.job.lock() {
@@ -1752,7 +1810,11 @@ fn attempt_connect(
         .as_secs();
     // MASQUE H3 / in-MASQUE 使用 gvisor + bbr，首次握手与双重出口探测
     // 可能接近 10 秒，5 秒兜底会把可用隧道误判为失败，因此下限设为 30 秒。
-    let max_wait = a.timeout_sec.max(30) as u64;
+    // 订阅节点出口（CF Worker + 优选 IP）另算：实测同一端点约 1/4 的 TCP 连接会
+    // 直接挂死，只能靠多次重试撞上可用窗口，30 秒常常不够，下限提到 60 秒。
+    let node_exit = a.front_config.is_some() && a.sub_exit == "node";
+    let floor = if node_exit { 60 } else { 30 };
+    let max_wait = a.timeout_sec.max(floor) as u64;
     let proxy_url = format!("http://127.0.0.1:{}", a.port);
     let mut last_err = String::new();
 
@@ -1772,7 +1834,33 @@ fn attempt_connect(
         }
         std::thread::sleep(Duration::from_millis(600));
 
-        match probe_exit(&proxy_url) {
+        // 内核若已退出（端口被占、配置被拒、二进制损坏），继续等出口探测没有意义：
+        // 探测会一直打到别人占着的端口上，最后报成「超时」，根因全被掩盖。
+        let exited = {
+            let mut guard = state.child.lock().ok();
+            guard
+                .as_mut()
+                .and_then(|g| g.as_mut())
+                .and_then(|c| c.try_wait().ok().flatten())
+        };
+        if let Some(status) = exited {
+            let tail = core_log_tail(app, 2);
+            stop_child(state);
+            let _ = restore_system_proxy(app);
+            return Err(if tail.is_empty() {
+                format!("内核启动后立即退出（{}），请检查端口 {} 是否被其他程序占用", status, a.port)
+            } else {
+                format!("内核启动后立即退出（{}）：{}", status, tail)
+            });
+        }
+
+        // 订阅节点出口的不稳定窗口更短，单次探测收紧到 5 秒，换来更多重试次数
+        let probe = if node_exit {
+            probe_exit_with(&proxy_url, 5)
+        } else {
+            probe_exit(&proxy_url)
+        };
+        match probe {
             Ok(mut info) => {
                 // 如实回报实际使用的端点，便于前端核对而不是靠猜
                 info.endpoint_host = cred.endpoint_host.clone();
@@ -1796,6 +1884,20 @@ fn attempt_connect(
     // 超时更多来自端点临时不可达、探测窗口内隧道尚未就绪、或 DNS 解析被旧配置拖累。
     // 这类情况重试一次往往就能连上，所以只给中性、可操作的建议。
     stop_child(state);
+    let log_tail = core_log_tail(app, 2);
+    let detail = if log_tail.is_empty() {
+        last_err.clone()
+    } else {
+        format!("{}（内核日志：{}）", last_err, log_tail)
+    };
+    // 订阅节点出口和 WARP 是两条完全不同的链路：文案不能混，否则用户会去查
+    // 根本没被使用的 WARP 凭证。
+    if node_exit {
+        return Err(format!(
+            "节点连接超时：{}。该节点可能已失效或当前不稳定，建议在首页点「测速节点」换一个延迟更低的节点，或重试一次。",
+            detail
+        ));
+    }
     let head = if a.psiphon {
         "Psiphon 出口连接超时"
     } else {
@@ -1803,7 +1905,7 @@ fn attempt_connect(
     };
     Err(format!(
         "{}：{}。建议重试一次或换一个端点；若反复失败再检查 WARP 凭证，或临时启用 Psiphon 出口。",
-        head, last_err
+        head, detail
     ))
 }
 
@@ -1812,12 +1914,21 @@ fn attempt_connect(
 /// 用 Cloudflare trace 同时拿到出口 IP 与国家（经隧道请求，能通即证明隧道可用），
 /// 再用 gstatic generate_204 做连通性二次确认——两者都通过才算真正连上。
 fn probe_exit(proxy_url: &str) -> Result<CoreResult, String> {
+    probe_exit_with(proxy_url, 8)
+}
+
+/// 同 `probe_exit`，但可指定单次请求超时。
+///
+/// 订阅节点出口（CF Worker 优选 IP）存在「TCP 连上却一直不回包」的情况，
+/// 单次 8 秒要白等很久；缩短到 5 秒能在同样窗口内多试几轮。
+fn probe_exit_with(proxy_url: &str, timeout_secs: u64) -> Result<CoreResult, String> {
     let t0 = SystemTime::now();
+    let budget = timeout_secs.to_string();
 
     // 1. Cloudflare trace：经隧道请求，返回 ip= / loc= 字段
     let trace = proxy_free_command("curl.exe")
         .args([
-            "-s", "--max-time", "8", "-x", proxy_url,
+            "-s", "--max-time", &budget, "-x", proxy_url,
             "-w", "\n__ANTUN_MS__%{time_total}",
             "https://www.cloudflare.com/cdn-cgi/trace",
         ])
@@ -1825,7 +1936,7 @@ fn probe_exit(proxy_url: &str) -> Result<CoreResult, String> {
         .map_err(|e| format!("trace 请求: {}", e))?;
     let trace_text = String::from_utf8_lossy(&trace.stdout);
     if !trace.status.success() || !trace_text.contains("warp=") {
-        return Err("Cloudflare trace 不可达（隧道未建立）".into());
+        return Err("经代理请求 trace 失败（无响应或超时）".into());
     }
 
     let mut ip = String::new();
@@ -1849,7 +1960,7 @@ fn probe_exit(proxy_url: &str) -> Result<CoreResult, String> {
     // 2. 二次确认：gstatic 204（YouTube 系服务，能通即证明可访问外网）
     let check = proxy_free_command("curl.exe")
         .args([
-            "-s", "-o", "NUL", "-w", "%{http_code}", "--max-time", "8",
+            "-s", "-o", "NUL", "-w", "%{http_code}", "--max-time", &budget,
             "-x", proxy_url, "http://www.gstatic.com/generate_204",
         ])
         .output()

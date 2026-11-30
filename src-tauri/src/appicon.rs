@@ -83,6 +83,54 @@ fn exe_path_of(process: &str) -> Option<String> {
     }
 }
 
+/// 列出所有「exe 完整路径 == target」的进程号。
+///
+/// 用于清掉自己上次留下的残留内核：连接前若发现同名同路径的进程还活着，
+/// 它多半正占着混合端口，会让新内核绑定失败、最终报成「连接超时」。
+pub(crate) fn pids_with_exe(target: &std::path::Path) -> Vec<u32> {
+    let want = target.to_string_lossy().to_lowercase();
+    let mut out = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap.is_null() {
+            return out;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                let end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|c| *c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+                if name.to_lowercase().ends_with(".exe") {
+                    let pid = entry.th32ProcessID;
+                    let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                    if !handle.is_null() {
+                        let mut buf = [0u16; 1024];
+                        let mut len = buf.len() as u32;
+                        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
+                        CloseHandle(handle);
+                        if ok != 0 && len > 0 {
+                            let path = String::from_utf16_lossy(&buf[..len as usize]);
+                            if path.to_lowercase() == want {
+                                out.push(pid);
+                            }
+                        }
+                    }
+                }
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+    }
+    out
+}
+
 /// 从 exe 取最大的那个图标，转成 RGBA（自上而下）。
 unsafe fn icon_rgba(hicon: *mut c_void) -> Option<(u32, u32, Vec<u8>)> {
     let mut info: ICONINFO = std::mem::zeroed();
