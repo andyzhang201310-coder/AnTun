@@ -144,11 +144,13 @@
     backupList: function () { return call('backupList') },
     backupRead: function (path) { return call('backupRead', { path: path }) },
     revealPath: function (path) { return call('revealPath', { path: path }) },
-    syncShareStart: function (payload, ttlSecs) {
-      return call('syncShareStart', { payload: payload, ttlSecs: ttlSecs })
+    syncListenStart: function (mode, payload, ttlSecs) {
+      return call('syncListenStart', { mode: mode, payload: payload, ttlSecs: ttlSecs })
     },
-    syncShareStop: function () { return call('syncShareStop') },
-    syncShareStatus: function () { return call('syncShareStatus') },
+    syncListenStop: function () { return call('syncListenStop') },
+    syncListenStatus: function () { return call('syncListenStatus') },
+    syncListenTake: function () { return call('syncListenTake') },
+    syncPush: function (url, payload) { return call('syncPush', { url: url, payload: payload }) },
     syncFetchUrl: function (url) { return call('syncFetchUrl', { url: url }) },
   }
 })()

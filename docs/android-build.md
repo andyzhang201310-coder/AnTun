@@ -463,9 +463,12 @@ API 资产下载        /releases/assets/807803223 + octet-stream 下载 17 MB�
   还没逐型号验证。
 - GOOL、MASQUE 系列未移植（Android 只有 WireGuard / AWG 两条建链路径），
   UI 已隐藏，`CoreConfig` 仍会明确抛 `Unsupported` 兜底。
-- 网络诊断（`netDiagnose`）、局域网同步（`syncShare*`）、广告清单、应用图标仍是 `BridgeUnsupported`。
+- 网络诊断（`netDiagnose`）、广告清单、应用图标仍是 `BridgeUnsupported`。
   节点测速的两阶段口径不一致：延迟是 TCP 握手（比经节点往返少 30~60ms，排序仍正确），
   速度是经节点真实下载（§6.7）。
+- 局域网同步已接入（`LanSync.kt`），不再是 `BridgeUnsupported`：安卓既能当发送端
+  （`GET /p/<token>/antun-backup.json` 给别的设备拉）也能当接收端（`POST /r/<token>` 收别人的推送）。
+  电视没有摄像头，「扫描二维码」入口在 TV 上隐藏，只留「生成二维码」等对方推/拉。
 - Psiphon 在 Android 上未内置：开关点了只提示先安装（见 §6.6）。要真正支持，
   得把 psiphon-tunnel-core 编进 `libclash.so` 或作为独立可执行文件随包，工作量另算。
 - 测速要独占内核：Android 只有一个嵌入内核，已连接时点测速会提示先断开（§6.7），
@@ -479,5 +482,5 @@ API 资产下载        /releases/assets/807803223 + octet-stream 下载 17 MB�
    （需要前台服务 + 保活策略时再补）。
 2. 实测 v7a + 1 GB RAM 盒子的内存 / 首连耗时：gVisor 栈扛不住就重定老设备策略。
 3. 补 `probeEndpoints`：现在首页"扫描端点"回退到无延迟的基础列表（`nodeTest*` 已能用）。
-4. 补网络诊断与局域网同步，或者把这些入口在 Android 上直接隐藏。
+4. 补网络诊断（`netDiagnose`），或者把入口在 Android 上直接隐藏。局域网同步已接入，见上文。
 

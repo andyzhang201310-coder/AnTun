@@ -172,6 +172,13 @@ export interface NetOptions {
 }
 
 /** 局域网共享状态（二维码内容就是这个 url） */
+export interface ReceivedInfo {
+  bytes: number
+  /** 收到时间（Unix 秒） */
+  at: number
+  peer: string
+}
+
 export interface ShareInfo {
   url: string
   token: string
@@ -180,8 +187,14 @@ export interface ShareInfo {
   /** 过期时间（Unix 秒） */
   expiresAt: number
   bytes: number
+  /** send：供对方拉取；recv：等对方推送 */
+  mode: 'send' | 'recv'
   /** 被访问次数（下载页 + JSON 都算） */
   hits: number
+  /** 服务是否仍在监听（收到推送后会自动停止） */
+  listening: boolean
+  /** 已收到的推送摘要；正文用 syncListenTake 取 */
+  received: ReceivedInfo | null
 }
 
 export interface ExportInfo {
@@ -263,10 +276,14 @@ declare global {
       nodeTestDelay: () => Promise<NodeStat[]>
       nodeTestSpeed: (ids: string[], seconds?: number, concurrency?: number) => Promise<NodeStat[]>
       nodeTestStop: () => Promise<void>
-      // 备份与局域网同步
-      syncShareStart: (payload: string, ttlSecs?: number) => Promise<ShareInfo>
-      syncShareStop: () => Promise<void>
-      syncShareStatus: () => Promise<ShareInfo | null>
+      // 备份与局域网同步（Karing 式四格：发送/接收 × 生成码/扫码）
+      syncListenStart: (mode: 'send' | 'recv', payload: string | null, ttlSecs?: number) => Promise<ShareInfo>
+      syncListenStop: () => Promise<void>
+      syncListenStatus: () => Promise<ShareInfo | null>
+      /** 取走对方推过来的备份正文（一次性）；没有则返回 null */
+      syncListenTake: () => Promise<string | null>
+      /** 把本机备份推给对端的接收服务，返回推送字节数 */
+      syncPush: (url: string, payload: string) => Promise<number>
       syncFetchUrl: (url: string) => Promise<string>
       backupExport: (payload: string) => Promise<ExportInfo>
       backupList: () => Promise<BackupFileInfo[]>
@@ -366,9 +383,12 @@ export function initDesktopBridge() {
     nodeTestSpeed: (ids, seconds, concurrency) =>
       invoke<NodeStat[]>('node_test_speed', { ids, seconds, concurrency }),
     nodeTestStop: () => invoke<void>('node_test_stop'),
-    syncShareStart: (payload, ttlSecs) => invoke<ShareInfo>('sync_share_start', { payload, ttlSecs }),
-    syncShareStop: () => invoke<void>('sync_share_stop'),
-    syncShareStatus: () => invoke<ShareInfo | null>('sync_share_status'),
+    syncListenStart: (mode, payload, ttlSecs) =>
+      invoke<ShareInfo>('sync_listen_start', { mode, payload, ttlSecs }),
+    syncListenStop: () => invoke<void>('sync_listen_stop'),
+    syncListenStatus: () => invoke<ShareInfo | null>('sync_listen_status'),
+    syncListenTake: () => invoke<string | null>('sync_listen_take'),
+    syncPush: (url, payload) => invoke<number>('sync_push', { url, payload }),
     syncFetchUrl: (url) => invoke<string>('sync_fetch_url', { url }),
     backupExport: (payload) => invoke<ExportInfo>('backup_export', { payload }),
     backupList: () => invoke<BackupFileInfo[]>('backup_list'),

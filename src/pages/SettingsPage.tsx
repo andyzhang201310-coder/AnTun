@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react'
-import { Cpu, Route, Rocket, Database, RotateCcw, KeyRound, Check, AlertCircle, Download, RefreshCw, Activity, ShieldCheck, Share2, QrCode, Copy, FolderOpen, FileJson, Upload, ScanLine, Lock } from 'lucide-react'
+import { useState, useEffect, useRef } from 'react'
+import { Cpu, Route, Rocket, Database, RotateCcw, KeyRound, Check, AlertCircle, Download, RefreshCw, Activity, ShieldCheck, Share2, QrCode, Copy, FolderOpen, FileJson, Upload, ScanLine, Lock, Wifi } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { useStore } from '../store'
 import { tr } from '../i18n'
@@ -8,7 +8,7 @@ import { QrScanDialog } from '../components/QrScanDialog'
 import { useEngine, waitForConnectIdle, runAutoProbeNow } from '../engine/useEngine'
 import { parseWarpCredential } from '../engine/credential'
 import { regionName } from '../lib/region'
-import { buildBackup, backupBytes, applyBackup, extractUrl, formatBytes, type ImportMode } from '../backup'
+import { buildBackup, applyBackup, extractUrl, formatBytes, type ImportMode } from '../backup'
 import type { CoreComponentStatus, CoreUpdateStatus, RegionOption, DiagReport, CredentialInfo, ShareInfo, BackupFileInfo } from '../desktop'
 
 export function SettingsPage() {
@@ -49,10 +49,25 @@ export function SettingsPage() {
   const [backupPaste, setBackupPaste] = useState('')
   const [importMode, setImportMode] = useState<ImportMode>('merge')
   const [backupMsg, setBackupMsg] = useState<{ ok: boolean; text: string } | null>(null)
-  const [backupBusy, setBackupBusy] = useState<'export' | 'share' | 'import' | null>(null)
+  const [backupBusy, setBackupBusy] = useState<'export' | 'share' | 'import' | 'push' | 'pull' | null>(null)
   const [exported, setExported] = useState<{ path: string; size: number } | null>(null)
+  /**
+   * 局域网同步的角色。与 Karing 一致：发送（我有配置要给别人）/ 接收（我要别人的配置），
+   * 每个角色下都有「生成二维码」和「扫描二维码」两个动作，四种组合都成立：
+   *   发送 + 生成码 = 对方扫码来拉       发送 + 扫码 = 扫对方的接收码，我推过去
+   *   接收 + 生成码 = 我显示码等对方推   接收 + 扫码 = 扫对方的分享码，我拉过来
+   */
+  // 电视上几乎只会「接收」：遥控器打字难、没有摄像头，默认停在接收端省一次切换。
+  // 不能把判断写进 useState 初值：platform 初值是 'web'，要等 UA 探测完才变成 'tv'，
+  // 那时组件早就挂载完，初值只会留在 'send'（电视上真的踩到过）。
+  const [syncRole, setSyncRole] = useState<'send' | 'recv'>('send')
+  /** 用户手动切过角色后，就不再被 platform 探测结果覆盖 */
+  const roleTouched = useRef(false)
   const [share, setShare] = useState<ShareInfo | null>(null)
   const [shareLeft, setShareLeft] = useState(0)
+  /** 待确认的备份（推送收到或扫码拉取），必须由用户点合并/替换才真正应用 */
+  const [incoming, setIncoming] = useState<{ text: string; from: string; bytes: number } | null>(null)
+  const incomingTaken = useRef(false)
   const [files, setFiles] = useState<BackupFileInfo[] | null>(null)
   const [scanOpen, setScanOpen] = useState(false)
 
@@ -98,19 +113,22 @@ export function SettingsPage() {
     setBackupMsg(ok ? { ok: true, text: t('backupCopied') } : { ok: false, text: t('backupCopyFail') })
   }
 
-  const startShare = async () => {
+  /** 起一次局域网同步服务。send 下发本机备份，recv 只等对方推送。 */
+  const startListen = async (role: 'send' | 'recv') => {
     if (!isDesk) {
       setBackupMsg({ ok: false, text: t('syncNoDesk') })
       return
     }
     setBackupBusy('share')
     setBackupMsg(null)
+    setIncoming(null)
+    incomingTaken.current = false
     try {
-      const payload = buildBackup()
-      const info: ShareInfo = await (window as any).AnTunDesktop.syncShareStart(payload, 600)
+      const payload = role === 'send' ? buildBackup() : null
+      const info: ShareInfo = await (window as any).AnTunDesktop.syncListenStart(role, payload, 600)
       setShare(info)
       setShareLeft(Math.max(0, info.expiresAt - Math.floor(Date.now() / 1000)))
-      store.log('INFO', `lan share started: ${info.url} (${backupBytes(payload)} bytes)`)
+      store.log('INFO', `lan sync ${role} started: ${info.url}`)
     } catch (e: any) {
       setBackupMsg({ ok: false, text: t('syncFailed', { msg: e?.message || e }) })
     } finally {
@@ -120,15 +138,56 @@ export function SettingsPage() {
 
   const stopShare = async () => {
     try {
-      await (window as any).AnTunDesktop.syncShareStop?.()
+      await (window as any).AnTunDesktop.syncListenStop?.()
       setShare(null)
-      store.log('INFO', 'lan share stopped')
+      store.log('INFO', 'lan sync stopped')
     } catch (e: any) {
       setBackupMsg({ ok: false, text: t('syncStopFailed', { msg: e?.message || e }) })
     }
   }
 
-  const doImport = async (raw?: string) => {
+  /** 扫到对方的接收码（/r/）：把本机备份推过去。 */
+  const pushToPeer = async (url: string) => {
+    if (!isDesk) {
+      setBackupMsg({ ok: false, text: t('syncNoDesk') })
+      return
+    }
+    setBackupBusy('push')
+    setBackupMsg(null)
+    try {
+      const payload = buildBackup()
+      const n: number = await (window as any).AnTunDesktop.syncPush(url, payload)
+      setBackupMsg({ ok: true, text: t('syncPushed', { kb: (n / 1024).toFixed(1) }) })
+      store.log('INFO', `lan sync pushed ${n} bytes`)
+    } catch (e: any) {
+      setBackupMsg({ ok: false, text: t('syncPushFail', { msg: e?.message || e }) })
+    } finally {
+      setBackupBusy(null)
+    }
+  }
+
+  /** 扫到对方的分享码（/p/）：把对方的备份拉过来，等用户确认。 */
+  const pullFromPeer = async (url: string) => {
+    if (!isDesk) {
+      setBackupMsg({ ok: false, text: t('syncNoDesk') })
+      return
+    }
+    setBackupBusy('pull')
+    setBackupMsg(null)
+    try {
+      const text: string = await (window as any).AnTunDesktop.syncFetchUrl(url)
+      const host = url.replace(/^https?:\/\//i, '').split('/')[0]
+      setIncoming({ text, from: host, bytes: text.length })
+      store.log('INFO', `lan sync pulled ${text.length} bytes from ${host}`)
+    } catch (e: any) {
+      setBackupMsg({ ok: false, text: t('syncPullFail', { msg: e?.message || e }) })
+    } finally {
+      setBackupBusy(null)
+    }
+  }
+
+  const doImport = async (raw?: string, modeOverride?: ImportMode) => {
+    const mode = modeOverride ?? importMode
     const text = (raw ?? backupPaste).trim()
     if (!text) {
       setBackupMsg({ ok: false, text: t('backupEmpty') })
@@ -145,13 +204,14 @@ export function SettingsPage() {
         if (!isDesk) throw new Error(t('syncNoDesk'))
         payload = await (window as any).AnTunDesktop.syncFetchUrl(url)
       }
-      const r = applyBackup(payload, importMode)
-      const base = importMode === 'merge'
+      const r = applyBackup(payload, mode)
+      const base = mode === 'merge'
         ? t('backupDoneMerge', { s: r.subscriptions, n: r.subNodes, f: r.savedNodes, r: r.rules })
         : t('backupDoneReplace', { s: r.subscriptions, n: r.subNodes, f: r.savedNodes, r: r.rules, k: r.settingsApplied })
       setBackupMsg({ ok: true, text: r.frontNodeFixed ? `${base} · ${t('backupFrontFixed')}` : base })
-      store.log('INFO', `backup imported (${importMode}): subs=${r.subscriptions} nodes=${r.subNodes} saved=${r.savedNodes} rules=${r.rules}`)
+      store.log('INFO', `backup imported (${mode}): subs=${r.subscriptions} nodes=${r.subNodes} saved=${r.savedNodes} rules=${r.rules}`)
       setBackupPaste('')
+      setIncoming(null)
       setFiles(null)
     } catch (e: any) {
       setBackupMsg({ ok: false, text: t('backupFail', { msg: e?.message || e }) })
@@ -186,14 +246,35 @@ export function SettingsPage() {
   }
 
   /**
-   * 扫码结果只填进导入框，不直接执行：覆盖模式会整体替换设置，
-   * 必须由用户看清内容后自己点「导入」。
+   * 扫码结果按**对端**的角色决定动作，而不是看本机当前选的是哪一端 ——
+   * 二维码里已经写清对方在做什么：
+   *
+   * - `/r/<token>` = 对方开着接收通道 → 本机把备份推过去（POST）
+   * - `/p/<token>` = 对方在共享备份     → 本机把备份拉过来（GET）
+   *
+   * 都不是时退回旧行为：当作链接填进导入框，由用户自己确认。
+   * 无论哪条路，拿到的备份都不会自动应用，必须点「合并」或「替换」。
    */
   const onScanResult = (text: string) => {
     setScanOpen(false)
-    setBackupPaste(text)
-    setBackupMsg({ ok: true, text: t('scanFound') })
     store.log('INFO', `qr scanned: ${text.slice(0, 80)}`)
+    const url = extractUrl(text)
+    if (!url) {
+      setBackupPaste(text)
+      setBackupMsg({ ok: true, text: t('scanFound') })
+      return
+    }
+    const kind = url.match(/\/\/[^/]+\/([rp])\//i)?.[1]?.toLowerCase()
+    if (kind === 'r') {
+      setSyncRole('send')
+      void pushToPeer(url)
+    } else if (kind === 'p') {
+      setSyncRole('recv')
+      void pullFromPeer(url)
+    } else {
+      setBackupPaste(url)
+      setBackupMsg({ ok: true, text: t('scanFound') })
+    }
   }
 
   const loadCoreStatus = async () => {
@@ -227,17 +308,35 @@ export function SettingsPage() {
     }).catch(() => {})
   }, [isDesk])
 
+  /** platform 探测完成后，把电视的默认角色补成「接收」（用户手动切过就不动） */
+  useEffect(() => {
+    if (roleTouched.current) return
+    setSyncRole(store.platform === 'tv' ? 'recv' : 'send')
+  }, [store.platform])
+
   /**
-   * 分享服务跑在 Rust 侧，切页不会中断（用户很可能切到别的页面去扫码）。
-   * 重新进入设置页时把仍在有效期内的分享恢复出来，避免「分享丢了」的错觉。
+   * 同步服务跑在原生侧，切页不会中断（用户很可能切到别的页面去扫码）。
+   * 重新进入设置页时把仍在有效期内、或已经收到推送的服务恢复出来，
+   * 避免「二维码丢了」和「收到东西但没提示」两种错觉。
    */
   useEffect(() => {
     if (!isDesk) return
     const desk = (window as any).AnTunDesktop
-    desk.syncShareStatus?.()
+    desk.syncListenStatus?.()
       .then((info: ShareInfo | null) => {
+        if (!info) return
+        setSyncRole(info.mode === 'recv' ? 'recv' : 'send')
+        if (info.received) {
+          // 推送已到但还没取走：直接取出来交给确认区
+          void desk.syncListenTake?.().then((text: string | null) => {
+            if (!text) return
+            incomingTaken.current = true
+            setIncoming({ text, from: info.received?.peer ?? '局域网设备', bytes: text.length })
+          }).catch(() => {})
+          return
+        }
         setShare(info)
-        if (info) setShareLeft(Math.max(0, info.expiresAt - Math.floor(Date.now() / 1000)))
+        setShareLeft(Math.max(0, info.expiresAt - Math.floor(Date.now() / 1000)))
       })
       .catch(() => {})
   }, [isDesk])
@@ -254,14 +353,38 @@ export function SettingsPage() {
     return () => window.clearInterval(timer)
   }, [share])
 
-  // 已下载次数每 3 秒回读一次；依赖只写 url，否则每次刷新都会重建定时器
+  // 回读状态：既刷新「已访问次数」，也是接收端发现推送的唯一途径。
+  // 1.5 秒一次——对方点完推送后，电视上几乎立刻出确认框。
+  // 依赖只写 url，否则每次刷新都会重建定时器。
   useEffect(() => {
     if (!share || !isDesk) return
     const desk = (window as any).AnTunDesktop
+    let alive = true
     const timer = window.setInterval(() => {
-      desk.syncShareStatus?.().then((info: ShareInfo | null) => setShare(info)).catch(() => {})
-    }, 3000)
-    return () => window.clearInterval(timer)
+      desk.syncListenStatus?.()
+        .then(async (info: ShareInfo | null) => {
+          if (!alive) return
+          if (!info) {
+            setShare(null)
+            return
+          }
+          setShare(info)
+          // 收到推送：取走正文 → 交给确认区 → 关掉服务（后端收到即已停监听）
+          if (info.received && !incomingTaken.current) {
+            incomingTaken.current = true
+            const text: string | null = await desk.syncListenTake?.().catch(() => null)
+            if (!alive || !text) return
+            setIncoming({ text, from: info.received.peer || '局域网设备', bytes: text.length })
+            setShare(null)
+            store.log('INFO', `lan sync received ${info.received.bytes} bytes from ${info.received.peer}`)
+          }
+        })
+        .catch(() => { /* 轮询失败保留上一次状态，下一次再试 */ })
+    }, 1500)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [share?.url, isDesk])
 
@@ -801,41 +924,98 @@ export function SettingsPage() {
           </div>
         )}
 
-        <FieldRow
-          title={t('syncShare')}
-          desc={t('syncShareDesc')}
-          control={
-            share
-              ? <button className="btn btn-outline btn-sm" onClick={() => void stopShare()}><QrCode size={14} />{t('syncStop')}</button>
-              : <button className="btn btn-outline btn-sm" disabled={!isDesk || backupBusy !== null} onClick={() => void startShare()}>
-                <QrCode size={14} />{t('syncStart')}
+        {/* 局域网同步：发送 / 接收 × 生成码 / 扫码，四条组合都成立。
+            电视端走「接收 → 生成二维码」，手机扫码推过来，全程不用在电视上打字。 */}
+        <div className="sync-block">
+          <div className="sync-head">
+            <span className="sync-title"><Wifi size={14} />{t('syncTitle')}</span>
+            <Segment
+              value={syncRole}
+              onChange={(v) => { roleTouched.current = true; setSyncRole(v); setBackupMsg(null) }}
+              options={[
+                { value: 'send' as const, label: t('syncRoleSend') },
+                { value: 'recv' as const, label: t('syncRoleRecv') },
+              ]}
+            />
+          </div>
+          <div className="backup-hint muted" style={{ marginTop: 0 }}>
+            {t(syncRole === 'send' ? 'syncSendHint' : 'syncRecvHint')}
+          </div>
+          <div className="backup-actions" style={{ justifyContent: 'flex-start', marginTop: 10 }}>
+            {share ? (
+              <button className="btn btn-outline btn-sm" onClick={() => void stopShare()}>
+                <QrCode size={14} />{t(share.mode === 'recv' ? 'syncStopRecv' : 'syncStop')}
               </button>
-          }
-        />
-        {share && (
-          <div className="qr-panel">
-            <div className="qr-box">
-              <QRCodeSVG value={share.url} size={168} level="M" bgColor="#ffffff" fgColor="#101114" />
-            </div>
-            <div className="qr-meta">
-              <div className="mono qr-url">{share.url}</div>
-              <div className="qr-line muted">
-                {t('syncRemain', { t: `${Math.floor(shareLeft / 60)}:${String(shareLeft % 60).padStart(2, '0')}` })}
-                {' · '}{t('syncHits', { n: share.hits })}
-                {' · '}{formatBytes(share.bytes)}
+            ) : (
+              <button className="btn btn-primary btn-sm" disabled={!isDesk || backupBusy !== null} onClick={() => void startListen(syncRole)}>
+                <QrCode size={14} />{t('syncGenQr')}
+              </button>
+            )}
+            {/* 电视没有摄像头，扫码入口在 TV 上只会打开一个黑框，直接不显示 */}
+            {store.platform !== 'tv' && (
+              <button className="btn btn-outline btn-sm" disabled={!isDesk || backupBusy !== null} onClick={() => setScanOpen(true)}>
+                <ScanLine size={14} />{t('syncScanQr')}
+              </button>
+            )}
+          </div>
+
+          {share && (
+            <div className="qr-panel">
+              <div className="qr-box">
+                <QRCodeSVG
+                  value={share.url}
+                  size={share.mode === 'recv' ? 216 : 168}
+                  level="M"
+                  bgColor="#ffffff"
+                  fgColor="#101114"
+                />
               </div>
-              <div className="backup-actions">
-                <button className="btn btn-ghost btn-sm" onClick={() => void copyLink(share.url)}>
-                  <Copy size={13} />{t('syncCopyLink')}
+              <div className="qr-meta">
+                <div className="qr-line" style={{ fontWeight: 600 }}>
+                  {t(share.mode === 'recv' ? 'syncRecvWaiting' : 'syncSendWaiting')}
+                </div>
+                <div className="mono qr-url">{share.url}</div>
+                <div className="qr-line muted">
+                  {t('syncRemain', { t: `${Math.floor(shareLeft / 60)}:${String(shareLeft % 60).padStart(2, '0')}` })}
+                  {' · '}{t(share.mode === 'recv' ? 'syncWaitCount' : 'syncHits', { n: share.hits })}
+                  {share.mode === 'send' && <>{' · '}{formatBytes(share.bytes)}</>}
+                </div>
+                <div className="backup-actions">
+                  <button className="btn btn-ghost btn-sm" onClick={() => void copyLink(share.url)}>
+                    <Copy size={13} />{t('syncCopyLink')}
+                  </button>
+                </div>
+                {(share.ips.length === 0 || share.ips[0].startsWith('127.')) && (
+                  <div className="qr-line" style={{ color: 'var(--danger)' }}>{t('syncIpWarn')}</div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 收到配置：推送和拉取都落在这里，绝不自动应用 */}
+          {incoming && (
+            <div className="incoming-panel">
+              <div className="incoming-head">
+                <Check size={14} />
+                <span>{t('syncIncoming', { from: incoming.from, kb: (incoming.bytes / 1024).toFixed(1) })}</span>
+              </div>
+              <div className="backup-hint muted">{t('syncIncomingHint')}</div>
+              <div className="backup-actions" style={{ justifyContent: 'flex-start', marginTop: 8 }}>
+                <button className="btn btn-primary btn-sm" disabled={backupBusy !== null} onClick={() => void doImport(incoming.text, 'merge')}>
+                  {t('syncApplyMerge')}
+                </button>
+                <button className="btn btn-outline btn-sm" disabled={backupBusy !== null} onClick={() => void doImport(incoming.text, 'replace')}>
+                  {t('syncApplyReplace')}
+                </button>
+                <button className="btn btn-ghost btn-sm" disabled={backupBusy !== null} onClick={() => setIncoming(null)}>
+                  {t('syncIgnore')}
                 </button>
               </div>
-              {(share.ips.length === 0 || share.ips[0].startsWith('127.')) && (
-                <div className="qr-line" style={{ color: 'var(--danger)' }}>{t('syncIpWarn')}</div>
-              )}
             </div>
-          </div>
-        )}
-        {!share && <div className="backup-hint muted">{t('syncSameLan')}</div>}
+          )}
+
+          {!share && <div className="backup-hint muted">{t('syncSameLan')}</div>}
+        </div>
 
         <div className="backup-import">
           <div className="backup-import-head">
@@ -863,12 +1043,6 @@ export function SettingsPage() {
             <button className="btn btn-primary btn-sm" disabled={backupBusy !== null} onClick={() => void doImport()}>
               {backupBusy === 'import' ? t('backupImporting') : t('backupDoImport')}
             </button>
-            {/* 电视没有摄像头，扫码入口在 TV 上只会打开一个黑框，直接不显示 */}
-            {store.platform !== 'tv' && (
-              <button className="btn btn-outline btn-sm" onClick={() => setScanOpen(true)}>
-                <ScanLine size={14} />{t('scanOpen')}
-              </button>
-            )}
             <button className="btn btn-ghost btn-sm" disabled={backupBusy !== null} onClick={() => void loadFiles()}>
               <FolderOpen size={14} />{t('backupPickFile')}
             </button>

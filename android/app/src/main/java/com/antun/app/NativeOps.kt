@@ -316,9 +316,28 @@ object NativeOps {
         // 返回体就是备份 JSON 原文，解析交给前端 applyBackup。
         "syncFetchUrl" -> fetchSyncBackup(a.optString("url").trim())
 
-        // ── 尚未接入：局域网分享服务端（安卓端只做「接收方」，不开端口）──
-        "syncShareStart", "syncShareStop", "syncShareStatus" ->
-            throw BridgeUnsupported(pending(method))
+        // ── 局域网同步服务端（发送 / 接收都走同一台服务，见 LanSync）──
+        // mode="send" 时下发的是本机备份，对方扫码后 GET 拉走；
+        // mode="recv" 时只等对方 POST 推过来，收到即停止监听，再由用户确认是否应用。
+        "syncListenStart", "syncShareStart" -> LanSync.start(
+            a.optString("mode").ifEmpty { "send" },
+            a.optString("payload").ifEmpty { null },
+            a.optLong("ttlSecs", 600L),
+        )
+        "syncListenStop", "syncShareStop" -> {
+            LanSync.stop()
+            null
+        }
+        "syncListenStatus", "syncShareStatus" -> LanSync.status()
+        "syncListenTake" -> LanSync.take()
+        "syncPush" -> {
+            val link = a.optString("url").trim()
+            val payload = a.optString("payload")
+            if (payload.isEmpty()) throw IllegalArgumentException("备份内容为空")
+            if (link.isEmpty()) throw IllegalArgumentException("缺少同步链接")
+            NativeHttp.postJson(link, payload)?.let { throw java.io.IOException(it) }
+            payload.toByteArray(Charsets.UTF_8).size
+        }
 
         // 内核随包分发，不存在「单独热更新核心」这条路径；整包更新走下面的 AppUpdate
         "coreUpdate" ->

@@ -50,6 +50,45 @@ object NativeHttp {
         return request(url, UA_SYNC, timeoutMs)
     }
 
+    /**
+     * 把备份 JSON 推给对端的接收服务（POST）。
+     *
+     * 这是「发送 → 扫描二维码」的实现：扫到的是对方 recv 模式生成的
+     * `http://ip:port/r/<token>`。返回 null 表示成功，否则返回失败原因。
+     * 必须显式 `Proxy.NO_PROXY`：对端就在同一网段，走系统代理根本到不了。
+     */
+    fun postJson(url: String, body: String, timeoutMs: Int = 30000): String? {
+        val lower = url.lowercase()
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            return "链接需以 http:// 或 https:// 开头"
+        }
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = URL(url).openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection
+            conn.connectTimeout = 8000
+            conn.readTimeout = timeoutMs
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.instanceFollowRedirects = false
+            conn.setRequestProperty("User-Agent", UA_SYNC)
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setFixedLengthStreamingMode(body.toByteArray(Charsets.UTF_8).size)
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            if (code in 200..299) {
+                null
+            } else {
+                val err = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull()
+                if (code == 405) "对方当前是发送端，不接受推送"
+                else "对端拒绝接收（HTTP $code）${if (err.isNullOrBlank()) "" else " · ${err.trim().take(80)}"}"
+            }
+        } catch (e: Exception) {
+            "推送失败：${e.message ?: e.toString()}"
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
+    }
+
     /** 从机场的 JSON 错误响应里取说明文字；不是 JSON 就返回 null */
     private fun jsonError(body: String?): String? {
         val text = body?.trim().orEmpty()
