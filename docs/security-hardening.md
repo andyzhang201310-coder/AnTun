@@ -23,7 +23,8 @@
 `allow-lan: true` 时仍固定 `bind-address: 127.0.0.1`，内核只绑回环，局域网内其它设备
 根本连不上，开关等于摆设。
 
-修复：`allow_lan` 为真时 `bind-address: "*"`，否则 `127.0.0.1`。
+修复：`allow_lan` 为真时 `bind-address: 0.0.0.0`，否则 `127.0.0.1`。
+（不要写 `*`：YAML 里 `*` 是别名标记，内核会直接报 `yaml: line 3: did not find expected key`。）
 涉及 `src-tauri/src/core.rs` 的 `render_config` 与 `src/engine/configRenderer.ts`。
 
 > 注意：开启后 `mixed-port` 是无认证的局域网代理。要共享给不可信网络时，
