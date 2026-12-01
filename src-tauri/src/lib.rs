@@ -5,6 +5,7 @@ mod core;
 mod core_update;
 mod credential;
 mod endpoint_probe;
+mod integrity;
 mod net_diag;
 mod node_test;
 mod psiphon;

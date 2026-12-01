@@ -1,0 +1,19 @@
+{
+  "updatedAt": 1796112705,
+  "components": {
+    "mihomo": {
+      "version": "v1.19.34",
+      "url": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-windows-amd64-compatible-v1.19.34.zip",
+      "asset": "mihomo-windows-amd64-compatible-v1.19.34.zip",
+      "sha256": "cd6738d4648cc1a5f48049a1343b697ab510889d648f045c5c780fc1ab443a79",
+      "size": 22417383
+    },
+    "psiphon": {
+      "version": "v1.8.8",
+      "url": "https://github.com/andyzhang201310-coder/AnTun/releases/download/v1.8.8/psiphon.exe",
+      "asset": "psiphon.exe",
+      "sha256": "3784500a0f734f7b8efc93f2a64fe581e4a5e0c82cd91814fb01f402536a81b2",
+      "size": 22463488
+    }
+  }
+}

@@ -8,49 +8,24 @@
 //! 即使 GitHub 账号或 Release 资产被改，客户端也会拒绝安装。
 //! 签名缺失同样拒绝——不允许「没有签名就放行」的降级路径。
 
-use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_ASN1};
 use serde::{Deserialize, Serialize};
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
+
+use crate::integrity::{self, hidden_command, GH_PROXY};
 
 const GH_API: &str = "https://api.github.com";
-const GH_PROXY: &str = "https://ghfast.top/";
 const ANTUN_REPO: &str = "andyzhang201310-coder/AnTun";
 const MANIFEST_NAME: &str = "update.json";
 const SIG_SUFFIX: &str = ".sig";
 const EVENT_PROGRESS: &str = "app-update-progress";
 
-/// 更新清单签名公钥（未压缩点格式 0x04||X||Y，base64）。私钥在 .keys/update-signing-key.pem。
-///
-/// 注意格式：ring 的 `UnparsedPublicKey` 吃的是裸点，不是 SPKI DER。
-/// 安卓侧 `X509EncodedKeySpec` 要的才是 SPKI（见 AppUpdate.kt），两者是同一把钥。
-/// 换钥必须发版，否则老客户端验不过新清单。
-const UPDATE_PUBKEY_B64: &str =
-    "BA21VycrN+ijnKKv7p/AQF6YJA3pWiW+vQLHMQpbwyQlcNfk/YuBCbhZiRLwUKkgLWrDAZIVJHnmUZAjKbUAxhI=";
-
-/// 校验清单签名。签名格式：DER 编码的 ECDSA P-256 + SHA-256，base64 单行。
+/// 校验清单签名。公钥与验签逻辑见 `integrity.rs`（内核清单共用同一把钥）。
 fn verify_manifest_signature(manifest: &[u8], sig_text: &str) -> Result<(), String> {
-    let truncated = sig_text.trim();
-    if truncated.is_empty() {
-        return Err("更新清单缺少签名（update.json.sig 为空），已拒绝更新".into());
-    }
-    let key = B64
-        .decode(UPDATE_PUBKEY_B64)
-        .map_err(|e| format!("内置公钥损坏: {}", e))?;
-    let sig = B64
-        .decode(truncated)
-        .map_err(|_| "更新清单签名格式非法，已拒绝更新".to_string())?;
-    UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, &key)
-        .verify(manifest, &sig)
-        .map_err(|_| "更新清单签名无效（可能被篡改或来自非官方发布），已拒绝更新".to_string())
+    integrity::verify_signature(manifest, sig_text, "更新清单")
 }
 
 
@@ -108,13 +83,6 @@ pub struct AppUpdateProgress {
     message: String,
 }
 
-fn hidden_command(program: impl AsRef<OsStr>) -> Command {
-    let mut cmd = Command::new(program);
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    cmd
-}
-
 fn app_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
@@ -122,17 +90,7 @@ fn app_dir(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 fn curl_text(url: &str, timeout: u64, connect_timeout: u64) -> Result<String, String> {
-    let timeout_arg = timeout.to_string();
-    let connect_arg = connect_timeout.to_string();
-    let out = hidden_command("curl.exe")
-        .args(["-sSL", "--fail", "--connect-timeout", connect_arg.as_str(), "--retry", "0", "--max-time", timeout_arg.as_str(), url])
-        .output()
-        .map_err(|e| format!("curl: {}", e))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() { format!("curl 退出码 {}", out.status) } else { err });
-    }
-    String::from_utf8(out.stdout).map_err(|e| format!("decode response: {}", e))
+    integrity::curl_text(url, timeout, connect_timeout)
 }
 
 /// 直连与镜像**并发**拉取，谁先成功用谁。
@@ -141,31 +99,8 @@ fn curl_text(url: &str, timeout: u64, connect_timeout: u64) -> Result<String, St
 /// 直连被墙时更要等到完整超时才轮到镜像，用户看到的就是「点了没反应」。
 /// 并发后总耗时收敛到单次超时，且成功即返回，不用等另一路慢请求。
 fn curl_text_any(url: &str, timeout: u64, connect_timeout: u64) -> Result<String, String> {
-    let mirror = format!("{}{}", GH_PROXY, url);
-    let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
-    for target in [url.to_string(), mirror] {
-        let tx = tx.clone();
-        // 故意用 detached 线程：先成功的一路立刻返回，另一路超时后自然结束，
-        // 不会因为 scope 退出时 join 而把快路径拖慢。
-        std::thread::spawn(move || {
-            let _ = tx.send(curl_text(&target, timeout, connect_timeout));
-        });
-    }
-    drop(tx);
-
-    let mut errors: Vec<String> = Vec::new();
-    let deadline = std::time::Instant::now() + Duration::from_secs(timeout + 2);
-    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
-        match rx.recv_timeout(left) {
-            Ok(Ok(text)) => return Ok(text),
-            Ok(Err(e)) => errors.push(e),
-            Err(_) => break,
-        }
-        if errors.len() >= 2 {
-            break;
-        }
-    }
-    Err(if errors.is_empty() { "清单下载超时".to_string() } else { errors.join(" | ") })
+    let candidates = [url.to_string(), format!("{}{}", GH_PROXY, url)];
+    integrity::fetch_first(&candidates, timeout, connect_timeout).map(|(text, _)| text)
 }
 
 /// 优先 GitHub 的 releases/latest/download 直链：不经过 API，避免未认证 API 的出口 IP 限流。
@@ -307,18 +242,7 @@ fn ps_quote(value: &str) -> String {
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
-    let script = format!(
-        "(Get-FileHash -Algorithm SHA256 -LiteralPath '{}').Hash.ToLowerInvariant()",
-        ps_quote(&path.to_string_lossy())
-    );
-    let out = hidden_command("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output()
-        .map_err(|e| format!("hash: {}", e))?;
-    if !out.status.success() {
-        return Err("计算安装包哈希失败".into());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    integrity::sha256_file(path)
 }
 
 /// 写一个「等主进程退出 → 静默安装 → 重新拉起应用」的临时脚本。

@@ -172,7 +172,41 @@ SHA256 只证明「下载到的文件与清单一致」，而清单本身没有�
 4. **安卓实现**：日志由 Go 内核直接写文件，拿不到逐行钩子，改为内核停止后整体重写脱敏；
    超过 2 MB 直接删除（下次连接会重建）。logcat 里的测速 URL 也去掉了查询串。
 
-### 5.3 发版流程变更（重要）
+### 5.3 内核更新纳入签名链
+
+**问题**：内核更新（`core_update.rs`）原来是「调 GitHub API 拿最新 release → 下载 exe → 直接换掉」，
+全程没有完整性校验。mihomo 走 MetaCubeX 官方仓库、Psiphon 走 AnTun Release，
+等于「谁改了那个 release，就装谁」。这条路径的后果比应用更新更直接：
+被换掉的是 `%APPDATA%/com.antun.client/mihomo.exe`，连接一次就执行一次。
+
+**方案**：与应用更新**同一把钥**，签一份内核清单 `core/core-update.json`。
+客户端只安装清单里登记过的版本，并且替换前强制校验 SHA256 —— 直接拉「上游最新」的代码路径已删除。
+
+| 环节 | 实现 |
+|---|---|
+| 清单位置 | 仓库 `core/core-update.json` + `.sig`，客户端三路并发取：raw.githubusercontent / jsDelivr / `ghfast.top` 镜像 |
+| 清单内容 | 每个组件 `version` / `url` / `asset` / `sha256` / `size`，不含任何执行逻辑 |
+| 验签 | 与 `update.json` 共用 `integrity.rs` 里的公钥与失败语义，不复制第二份 |
+| 版本约束 | 清单没登记的组件、空 URL、非 https（回环地址除外，仅本地测试）→ 一律拒绝 |
+| 完整性 | `sha256` 必须存在；下载后校验 size + sha256，不符则删文件并报错，旧内核原样保留 |
+| 已是最新判定 | mihomo 从 `-v` 解析 tag 比对；Psiphon 读不出版本号（Build Date 为空），改比文件哈希 |
+| 清单生成 | `node scripts/generate-core-manifest.cjs`：拉上游 → 下载 → 算哈希 → 写入 → 就地签名 |
+| 编译期护栏 | 单测用 `include_str!` 加载仓库内的清单与签名并验签，只改 json 忘重签会直接测试失败 |
+
+**为什么不在清单缺失时回退到「GitHub 最新」**：那正是原来的攻击面。宁可这次更新失败
+（用户继续用内置内核），也不安装来路不明的可执行文件。三条渠道全挂时，内核更新不可用，
+应用更新与连接不受影响。
+
+**Psiphon 组件的现状**：`psiphon.exe` 从 1.8.9 起未再挂到新 Release，清单登记的是
+最近一份带该资产的 release（v1.8.8），其 SHA256 与安装包内置副本完全一致 ——
+所以点更新会返回「已是最新」，而不是把用户降级。要换 Psiphon 版本，先把新 exe 挂到某个
+release，再重跑清单脚本。
+
+**替换时的瞬时占用**：Windows 上 `%APPDATA%/mihomo.exe` 会被短暂占用（状态页刚跑过
+`mihomo -v`、杀软在扫描刚写下的 60 MB 可执行文件），首次 rename 可能报
+`os error 32`。`replace_file` 现在重试 5 次 × 300 ms，仍失败才把错误抛给用户。
+
+### 5.4 发版流程变更（重要）
 
 签名是发版的强制步骤，漏了会导致客户端拒绝更新：
 
@@ -188,7 +222,17 @@ gh release create v1.9.18 --verify-tag --notes-file <notes.md> \
 
 五个资产缺一不可：`update.json` 少签名，客户端会因为「无签名」直接拒绝更新。
 
-### 5.4 验收记录（2026-12-01，1.9.18）
+内核清单与应用发版解耦，只在**要换内核版本**时动：
+
+```bash
+node scripts/generate-core-manifest.cjs                    # 拉上游最新 + 就地签名
+node scripts/sign-update-manifest.cjs --verify core/core-update.json   # 自校验
+# 把 core/core-update.json 与 .sig 一起 commit，然后 push main
+```
+
+客户端走仓库 raw，不需要发新 Release；私钥不在仓库，所以仓库被改写也签不出新清单。
+
+### 5.5 验收记录（2026-12-01，1.9.18）
 
 | 检查项 | 结果 |
 |---|---|
@@ -198,9 +242,20 @@ gh release create v1.9.18 --verify-tag --notes-file <notes.md> \
 | 桌面端到端 | 本地签名清单 → 正常提示新版本；篡改清单 → 报签名无效且不下载 |
 | 日志脱敏 | `core.log` 中 `vless://` 凭据、`token=`、`secret:` 均为 `***`；plain 行不受影响 |
 | 日志级别 | 连接后 `core.log` 不再出现逐连接目标域名 |
+| 内核签名 e2e（`scripts/verify-1.9.18-core-signature.cjs`） | 8 个场景全部通过，清单走 http 网络路径（复刻 raw 分支） |
+| ├ 正常安装 | 签名清单 → 下载 → 校验 → 解压 → 替换；用户目录 `mihomo.exe` 执行 `-v` 输出 `Mihomo Meta v1.19.34` |
+| ├ 重复点击 | `needsRestart=false`，直接返回「已是最新」，不重复下载 22 MB |
+| ├ 篡改清单 | 改 `sha256` 不重签 → 「内核清单签名无效」，旧内核未被替换 |
+| ├ 哈希不符 | 签名合法但 `sha256` 全 0 → 「SHA256 不匹配」并删除下载文件，旧内核未被替换 |
+| ├ 签名缺失 | 取不到 `.sig`（404）→ 「拒绝在无签名的情况下更新」 |
+| ├ 组件未登记 | 清单只有 mihomo 时点 psiphon → 「签名清单未登记 psiphon 组件」 |
+| ├ Psiphon 安装 | 登记的主件与内置副本同哈希，仍走完整下载+校验+替换，落地哈希与清单一致 |
+| └ 清单缺失 | 清单 404 → 「拒绝在无签名清单的情况下更新」 |
+| 单元测试 | `cargo test --lib` 70 passed（新增 `integrity` 4 个、`core_update` 6 个；含仓库内清单与 `.sig` 的配对校验） |
 
 ## 6. 仍未处理
 
-1. 内核（mihomo）自身的更新包（`core_update.rs`）仍只校验 GitHub API 的 digest，未纳入签名链；
-2. 安卓 APK 安装包本身的签名未在客户端内二次校验（依赖系统安装器验签）；
-3. 旧版本写进 leveldb 的明文物理块需要 compaction 才会消失（见 4.4 残余风险）。
+1. 内核清单依赖仓库 raw 可达（raw / jsDelivr / ghfast 三路并发），全挂时内核更新不可用；连接与应用更新不受影响；
+2. 内核组件类型在代码里写死 `mihomo` / `psiphon` 两种，新增组件需要同步改 `core_update.rs`；
+3. 安卓 APK 安装包本身的签名未在客户端内二次校验（依赖系统安装器验签）；
+4. 旧版本写进 leveldb 的明文物理块需要 compaction 才会消失（见 4.4 残余风险）。

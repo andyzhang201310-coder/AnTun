@@ -74,6 +74,7 @@ update.json
 .tmp-sub/
 .tmp-test/
 .tmp-rel/
+.tmp-core-e2e/
 
 # 更新签名私钥：绝不入库
 .keys/

@@ -355,8 +355,14 @@ export function SettingsPage() {
     setCoreMsg(null)
     try {
       const result = await desk.coreUpdate(kind)
-      setCoreMsg({ ok: true, text: t('coreUpdateOk', { v: result.version }) })
-      store.log('INFO', `core update ${kind} -> ${result.version}`)
+      setCoreMsg({
+        ok: true,
+        // needsRestart=false 说明本地已经是清单指定的那一版（没下载、没替换）
+        text: result.needsRestart
+          ? t('coreUpdateOk', { v: result.version })
+          : t('coreUpToDate', { v: result.version }),
+      })
+      store.log('INFO', `core update ${kind} -> ${result.version} (restart=${result.needsRestart})`)
     } catch (e: any) {
       const message = e?.message || String(e)
       setCoreMsg({ ok: false, text: t('coreUpdateFail', { msg: message }) })
