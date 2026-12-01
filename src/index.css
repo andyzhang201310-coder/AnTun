@@ -132,6 +132,9 @@ a { color: inherit; text-decoration: none; }
   box-shadow: var(--shadow-sm);
   padding: 20px;
 }
+/* 统计卡（出口 IP / 国家机房 / 连接目标）比普通卡片矮一档，内边距单独给，
+   这样电视上可以在 html.tv 里统一放大，不被 inline 样式锁死 */
+.stat-card { padding: 14px 18px; }
 .card-title { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; color: var(--text); margin: 0 0 16px; }
 /* 标题整体（图标 + 文字）作为一个不参与收缩的单元：副标题太长时整行让位，
    而不是把标题文字本身挤成竖排。 */
@@ -360,6 +363,11 @@ a { color: inherit; text-decoration: none; }
 .flag-option-hint { flex: none; font-size: 11px; color: var(--text-3); }
 .flag-empty { padding: 10px; font-size: 12px; color: var(--text-3); text-align: center; }
 .home-node-pick-hint { font-size: 12px; line-height: 1.55; }
+/* 「仅列测速通过的节点 90/92」这类补充说明：比提示低一档，别抢主信息。
+   不能再用 .muted —— 电视端 html.tv .muted 带 !important（26px），
+   会把这里连同行内 10.5px 一起顶成正文大小。 */
+.home-node-pick-sub { font-size: 10.5px; color: var(--text-3); }
+.home-node-pick-warn { font-size: 11.5px; color: var(--warn); }
 /* 卡片右下角的次选动作（如订阅模式下「改用 WARP」）：靠右、不抢主按钮 */
 .home-node-pick-foot { display: flex; justify-content: flex-end; margin-top: 4px; }
 /* 上次连接失败的原因：与节点提示同区，橙色不抢眼但能看见操作入口 */
@@ -384,6 +392,11 @@ a { color: inherit; text-decoration: none; }
   padding-top: 8px; border-top: 1px dashed var(--border);
   font-size: 11.5px;
 }
+/* 主行（星标 + 国旗 + 名称）与次行（协议/地址 + 操作）。
+   桌面端两组同排，次行靠右；电视端下条规则把它们拆成两行。 */
+.hnpa-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* 次行吃掉剩余宽度：与主行同排时贴在右边，换行后占满整行（协议左、按钮右） */
+.hnpa-tail { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; }
 .home-node-pick-active .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-node-pick-active .btn { margin-left: auto; }
 
@@ -659,11 +672,11 @@ html.tv {
   /* 电视上的 CSS 视口是 1920×1080（WebView 把 viewport 锁到 1920），1 CSS px = 1 物理像素。
      3 米观看距离下正文至少要占屏高 2.5%~3%，所以这里统一按桌面/手机口径的 1.4 倍取值；
      之前按 960px 视口设计的字号（nav 22 / 标题 44）放到真电视上只有屏高 2%，实测偏小。 */
-  --stat-label-size: 26px;
-  --stat-value-size: 48px;
-  --stat-sub-size: 24px;
   --sidebar-w: 400px;
 }
+/* 统计卡的三级字号不再走 CSS 变量（--stat-*）：那三个值只写在 inline style 里，
+   而 .muted 在电视端是 26px !important，标签和副标题都压不住；改由下面的
+   .stat-label / .stat-value / .stat-sub 显式覆盖，三级比例在一处就能看全。 */
 /* ---------- 图标配比 ----------
    lucide 图标的尺寸写在 JSX 的 size={12..19} 里，放到电视机上只有屏高 0.7%~1%，
    和 26~30px 的文字摆在一起明显头轻脚重（导航栏、卡片标题、按钮、表格尤其刺眼）。
@@ -704,8 +717,56 @@ html.tv .side-brand-name { font-size: 36px; letter-spacing: -.4px; }
 html.tv .side-brand-tag { font-size: 20px; margin-top: 2px; line-height: 1.4; }
 html.tv .nav-item { font-size: 30px !important; padding: 18px 22px !important; border-radius: 16px; }
 html.tv .nav-item > svg.lucide { width: 32px; height: 32px; }
+/* 品牌块底边距（26px）在大屏上还是太挤：第一项「首页」几乎贴在副标题上，
+   菜单和 logo 块看起来是一个整体。给导航区补一段上留白，菜单整体下沉。 */
+html.tv .desktop-sidebar > nav { padding-top: 34px; }
 html.tv .node-row .cell { font-size: 27px; }
 html.tv .table-head { font-size: 26px; }
+
+/* ---------- 统计卡（出口 IP / 国家·机房 / 连接目标） ----------
+   桌面口径是 label 11 / value 18 / sub 11，电视上原先只把 value 抬到 48px，
+   内边距还停在 14×18：448px 宽的卡里「38.244.150.1」这种 13 位地址直接顶到边，
+   末尾被省略号吃掉；三级字号之间的比例也失衡（26 → 48 → 26）。
+   这里重排成 label 24 / value 40 / sub 24：整条 IP 一行放得下，
+   和正文 26px 是一个量级，卡内的层级仍然清楚。 */
+html.tv .stat-card { padding: 24px 26px; }
+/* 选择器带 .stat-card 前缀：.muted 的 26px !important 写在本文后面，
+   同权重的 !important 会被它盖掉，这里靠多一级类名压住 */
+html.tv .stat-card .stat-label { font-size: 24px !important; letter-spacing: .6px; }
+html.tv .stat-card .stat-value { font-size: 40px !important; margin-top: 10px; }
+html.tv .stat-card .stat-sub { font-size: 24px !important; margin-top: 8px; }
+/* 国旗紧贴 40px 的数值太挤，单独放宽（.with-flag 全局那条管的是 26px 正文） */
+html.tv .stat-card .with-flag > img { margin-right: 14px; }
+
+/* ---------- 连接明细 / 端点→机房 表格 ----------
+   这两张表的行字号还是桌面的 11.5px / 12.5px（1920 视口下只有屏高 0.6%），
+   可同一行里的 .muted（Match / 不适用 / SG · 1 分钟前）被 html.tv .muted 顶到了 26px——
+   一行里两种字号差两倍，正是「不协调」的来源。统一到正文 26px。
+   列宽也重排：五列平分 5.3fr 时「目标」列只有 347px，22 字符的域名
+   （26px 等宽 ≈ 344px）刚好差一点，一进页面就是省略号。 */
+html.tv .conn-head { font-size: 22px; padding: 0 14px 14px; letter-spacing: .4px; }
+html.tv .conn-head, html.tv .conn-row {
+  grid-template-columns: 1.15fr 1.5fr .75fr .55fr 1.15fr;
+  column-gap: 12px;
+}
+html.tv .conn-row { padding: 16px 14px; border-radius: 12px; }
+html.tv .conn-row .cell { font-size: 26px; }
+/* 限高沿用桌面的 208px：26px 行高只露得出三行半，连接一多就看不出还能滚 */
+html.tv .conn-body { max-height: 430px; }
+/* .conn-app 用 flex gap 拉开图标与进程名，Chromium 66 不支持 gap，补 margin */
+html.tv .conn-row .conn-app { gap: 0; }
+html.tv .conn-row .conn-app > *:not(:last-child) { margin-right: 10px; }
+
+/* 端点→机房这行有四个格子（端点 / 机房 / 国家·时间 / 操作），半宽卡片只有 679px，
+   26px 字号下 19 字符的端点地址（≈297px）根本塞不进 1.4fr；
+   电视上让 grid-2 单列，两张卡都拿整行宽度，分列比例也重排给端点留足 */
+html.tv .grid-2 { grid-template-columns: 1fr; }
+html.tv .colo-row {
+  grid-template-columns: 1.5fr .6fr 1.5fr auto;
+  column-gap: 14px;
+  padding: 16px 18px; border-radius: 12px;
+}
+html.tv .colo-row .cell { font-size: 26px; }
 /* 节点页：工具栏是内联样式改出来的类，这里统一按电视口径放大 */
 html.tv .node-toolbar { gap: 18px; }
 /* 工具栏一行放了三件东西：搜索框 + 6 个协议的分段筛选 + 扫描按钮。
@@ -794,7 +855,10 @@ html.tv .home-node-pick-head { flex-wrap: wrap; gap: 12px; row-gap: 12px; }
 html.tv .home-node-pick-label { flex: none; white-space: nowrap; font-size: 26px; }
 html.tv .home-node-pick-head .badge { flex: none; white-space: nowrap; }
 html.tv .home-node-pick-head .btn { flex: none; margin-left: auto !important; white-space: nowrap; }
-html.tv .home-node-pick-hint { font-size: 24px; line-height: 1.6; }
+/* .muted 在电视端是 26px !important，这里必须同样带 !important 才压得住 */
+html.tv .home-node-pick-hint { font-size: 24px !important; line-height: 1.6; }
+html.tv .home-node-pick-sub { font-size: 22px; }
+html.tv .home-node-pick-warn { font-size: 22px; }
 /* 选节点下拉的触发器：桌面 13.5px，电视上要跟卡片其他文字一个量级 */
 /* 国旗：桌面上按 14~16px 宽排，电视上 26×20（与 26px 正文同高），
    节点表、下拉、统计卡里的旗帜才看得清是哪一国 */
@@ -930,8 +994,29 @@ html.tv .home-node-pick { gap: 0; }
 html.tv .home-node-pick > * + * { margin-top: 12px; }
 html.tv .home-node-pick-head { gap: 0; }
 html.tv .home-node-pick-head > *:not(:last-child) { margin-right: 12px; }
-html.tv .home-node-pick-active { gap: 0; }
-html.tv .home-node-pick-active > *:not(:last-child):not(.btn) { margin-right: 10px; }
+/* 已选节点信息行：桌面端一行放得下（11.5px），电视上名称 26px 一行装不下整串。
+   电视端排成两行 —— 第一行「星标 + 国旗 + 节点名（过长省略）」+ 右侧操作按钮，
+   第二行「协议 · 地址 · 延迟」独占整行。
+   原来名称没有字号覆盖（停在桌面端 11.5px），旁边的 .muted 却被
+   html.tv .muted 顶到 26px，看起来是「小字名称 + 大字地址」，主次颠倒。
+   按钮也不能留在 .hnpa-tail 里：卡片只有 500 出头，协议串和按钮抢一行时
+   「35ms」会单独掉到第三行。 */
+html.tv .home-node-pick-active {
+  gap: 0; flex-wrap: wrap; align-items: center; padding-top: 12px;
+  font-size: 24px;
+}
+/* flex-basis 必须是 0 而不是 auto：按内容宽度算「假设尺寸」时，
+   名称(26px，五百多宽) + 按钮 一定超过行宽，按钮就会被挤到单独一行；
+   改成 0 后名称在剩余宽度里收缩并省略号截断，按钮才能留在同一行右侧。 */
+html.tv .hnpa-main { gap: 0; flex: 1 1 0; min-width: 0; padding-right: 16px; }
+html.tv .hnpa-main > *:not(:last-child) { margin-right: 12px; }
+html.tv .hnpa-main > .mono { font-size: 26px; flex: 1 1 auto; min-width: 0; }
+html.tv .hnpa-act {
+  order: 2; flex: none; margin-left: auto !important;
+  font-size: 24px; padding: 12px 16px;
+}
+html.tv .hnpa-tail { order: 3; gap: 0; flex: 1 1 100%; min-width: 0; margin-top: 10px; }
+html.tv .hnpa-tail > .muted { font-size: 22px !important; flex: 1 1 auto; min-width: 0; }
 html.tv .sub-row { gap: 0; }
 html.tv .sub-row > *:not(:last-child) { margin-right: 18px; }
 html.tv .rule-ad-title { gap: 0; }
@@ -952,10 +1037,10 @@ html.tv .msg-line { gap: 0; }
 html.tv .msg-line > svg { margin-right: 8px; }
 /* 4K / 超宽视口：再放大一档 */
 @media (min-width: 2400px) {
-  html.tv { --stat-label-size: 30px; --stat-value-size: 56px; --stat-sub-size: 27px; }
   html.tv .section-title { font-size: 72px; }
   html.tv .btn { font-size: 32px; }
   html.tv .node-row .cell { font-size: 32px; }
+  html.tv .stat-card .stat-value { font-size: 46px !important; }
   html.tv .nav-item { font-size: 34px !important; }
 }
 /* TV 遥控器/K 导航焦点 */

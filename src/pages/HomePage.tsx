@@ -457,12 +457,12 @@ export function HomePage() {
               ]}
             />
             {settings.connMode === 'subscription' && subNodes.length > 0 && (
-              <div className="muted" style={{ fontSize: 10.5 }}>
+              <div className="home-node-pick-sub">
                 {t('subTestedOnly', { ok: testedNodes.length, total: subNodes.length })}
               </div>
             )}
             {settings.connMode === 'subscription' && !subNode && subNodes.length > 0 && (
-              <div className="muted" style={{ fontSize: 11.5, color: 'var(--warn)' }}>{t('noNodeSelected')}</div>
+              <div className="home-node-pick-warn">{t('noNodeSelected')}</div>
             )}
             <div className="muted home-node-pick-hint">
               {switching ? (switchNote || t('switching'))
@@ -516,21 +516,34 @@ export function HomePage() {
                 </button>
               </div>
             )}
+            {/* 信息行拆成「主行（图标 + 名称）」和「次行（协议/地址 + 操作）」两组：
+                桌面端两组仍排在同一行；电视上名称 26px 一行放不下，会自动折成两行，
+                否则名称和地址会各自抢占剩余的横向空间，看起来忽大忽小。 */}
             {subNode && (
               <div className="home-node-pick-active">
-                <Star size={13} fill="var(--brand)" color="var(--brand)" />
-                <Flag code={codeFromNode(subNode.name, subNode.server)} lang={settings.lang} size={15} />
-                <span className="mono">{displayNodeName(subNode.name)}</span>
-                <span className="muted">{subNode.nodeType.toUpperCase()} · {subNode.server}:{subNode.port}{subStat && subStat.delay > 0 ? ` · ${subStat.delay}ms` : ''}</span>
-                <button className="btn btn-ghost btn-sm" disabled={switching} onClick={() => void pinWarp(null)}>{t('switchToWarp')}</button>
+                <span className="hnpa-main">
+                  <Star size={13} fill="var(--brand)" color="var(--brand)" />
+                  <Flag code={codeFromNode(subNode.name, subNode.server)} lang={settings.lang} size={15} />
+                  <span className="mono">{displayNodeName(subNode.name)}</span>
+                </span>
+                <span className="hnpa-tail">
+                  <span className="muted">{subNode.nodeType.toUpperCase()} · {subNode.server}:{subNode.port}{subStat && subStat.delay > 0 ? ` · ${subStat.delay}ms` : ''}</span>
+                </span>
+                {/* 按钮不放进 .hnpa-tail：电视上它要和名称同一行，
+                    协议串独占下一行整行，否则协议会被按钮挤成两行（「35ms」孤零零掉到第三行）。 */}
+                <button className="hnpa-act btn btn-ghost btn-sm" disabled={switching} onClick={() => void pinWarp(null)}>{t('switchToWarp')}</button>
               </div>
             )}
             {!subNode && pinned && (
               <div className="home-node-pick-active">
-                <Star size={13} fill="var(--brand)" color="var(--brand)" />
-                <span className="mono">{pinned.host}:{pinned.port}</span>
-                <span className="muted">{pinned.latency > 0 ? `${pinned.latency}ms` : t('probeUntested')} · {pinned.protocol.toUpperCase()}</span>
-                <button className="btn btn-ghost btn-sm" onClick={() => store.pinEndpoint(null)}>{t('unlock')}</button>
+                <span className="hnpa-main">
+                  <Star size={13} fill="var(--brand)" color="var(--brand)" />
+                  <span className="mono">{pinned.host}:{pinned.port}</span>
+                </span>
+                <span className="hnpa-tail">
+                  <span className="muted">{pinned.latency > 0 ? `${pinned.latency}ms` : t('probeUntested')} · {pinned.protocol.toUpperCase()}</span>
+                </span>
+                <button className="hnpa-act btn btn-ghost btn-sm" onClick={() => store.pinEndpoint(null)}>{t('unlock')}</button>
               </div>
             )}
           </div>

@@ -317,12 +317,13 @@ export function Stat({ label, value, sub, color, title }: {
   label: string; value: ReactNode; sub?: string; color?: string; title?: string
 }) {
   return (
-    <div className="card" style={{ padding: '14px 18px' }} title={title}>
-      {/* 字号走 CSS 变量：TV 用遥控器在沙发上看，需要通过 html.tv 整体放大，
-          inline 写死 px 会让 overlay 覆盖无效 */}
-      <div className="muted" style={{ fontSize: 'var(--stat-label-size, 11px)', fontWeight: 700, letterSpacing: '.4px', textTransform: 'uppercase' }}>{label}</div>
-      <div className="strong mono" style={{ fontSize: 'var(--stat-value-size, 18px)', marginTop: 6, color: color || 'var(--text)' }}>{value}</div>
-      {sub && <div className="muted" style={{ fontSize: 'var(--stat-sub-size, 11px)', marginTop: 3 }}>{sub}</div>}
+    <div className="card stat-card" title={title}>
+      {/* 字号走 CSS 变量，外层内边距走 .stat-card：
+          TV 上标签/数值/副标题三级要一起按比例放大，inline 写死的 px 和 padding
+          优先级压过样式表，html.tv 里改不动（表现为数值 48px 顶到卡片边缘、IP 被省略号截断） */}
+      <div className="muted stat-label" style={{ fontSize: 'var(--stat-label-size, 11px)', fontWeight: 700, letterSpacing: '.4px', textTransform: 'uppercase' }}>{label}</div>
+      <div className="strong mono stat-value" style={{ fontSize: 'var(--stat-value-size, 18px)', marginTop: 6, color: color || 'var(--text)' }}>{value}</div>
+      {sub && <div className="muted stat-sub" style={{ fontSize: 'var(--stat-sub-size, 11px)', marginTop: 3 }}>{sub}</div>}
     </div>
   )
 }
