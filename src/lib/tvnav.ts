@@ -282,6 +282,47 @@ function nearest(dir: Dir, onlyVisible = false): HTMLElement | null {
       if (hit) return hit
     }
   }
+  /**
+   * 上下移动：先定位「最近的一行」，再取该行**最左边**的可聚焦控件。
+   *
+   * 页面上的按钮常常一左一右（设置页「保存文件/复制文本」靠右，下一行「导入」靠左；
+   * 关于页两个按钮也是居中偏右）。纯几何最近邻会尽量沿着当前这一列往下走：
+   * 焦点在右边的按钮上时，下一行右边没有控件，它要么斜着跳到一个中间的按钮，
+   * 要么直接判定「没有邻居」只能滚屏，遥控器体感是「按下去没反应 / 跳到莫名其妙的地方」。
+   *
+   * 遥控器的直觉是「换行就回到行首」：上下键只负责换行，行内移动交给左右键。
+   * 所以这里按纵向距离选出最近的一行，把焦点落在这一行最左边的控件上，
+   * 用户想继续往右再按右键即可。
+   */
+  if (vertical && from) {
+    const inDir: { el: HTMLElement; r: DOMRect; primary: number }[] = []
+    for (const el of pool) {
+      if (el === alive) continue
+      const r = el.getBoundingClientRect()
+      // 1px 容差：和当前元素有 1px 以内重叠（卡片描边、行分隔线）也算「在该方向上」
+      const primary = dir === 'up' ? from.top - r.bottom : r.top - from.bottom
+      if (primary < -1) continue
+      /**
+       * 换行的横向容差放宽到 80% 屏宽。
+       *
+       * 上下移动原本也套用 maxPerp（横屏 45%），但换行本来就可能横跨整屏：
+       * 从右侧按钮换到下一行左侧按钮，横向间隙几乎是整个内容区宽，卡住就永远走不过去。
+       * 纵向活动范围已经由区域过滤（侧栏/顶栏/内容区）限制住了，放宽横向不会飘走。
+       */
+      const gap = Math.max(0, Math.max(from.left - r.right, r.left - from.right))
+      if (gap > window.innerWidth * 0.8) continue
+      inDir.push({ el, r, primary })
+    }
+    if (inDir.length) {
+      const minPrimary = Math.min(...inDir.map((x) => x.primary))
+      // 同一行的判定：纵向起点相差不超过该行最小控件高度的 70%（表格行、卡片行都够用）
+      const tol = Math.max(20, Math.min(...inDir.map((x) => x.r.height)) * 0.7)
+      const row = inDir.filter((x) => x.primary <= minPrimary + tol)
+      // 取最左；左边界相同的（整行容器 vs 行内按钮）再按纵向先后取
+      row.sort((a, b) => a.r.left - b.r.left || a.r.top - b.r.top)
+      return row[0].el
+    }
+  }
   const best = pick(pool, maxPerp)
   if (best) return best
   /**

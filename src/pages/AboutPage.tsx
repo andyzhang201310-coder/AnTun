@@ -200,7 +200,7 @@ export function AboutPage() {
             </div>
           )
         })()}
-        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+        <div className="action-row">
           <button className="btn btn-outline btn-sm" disabled={!canUpdate || appBusy !== null}
             onClick={checkAppUpdate}>
             <RefreshCw size={14} />{appBusy === 'check' ? t('appChecking') : t('appCheckUpdate')}

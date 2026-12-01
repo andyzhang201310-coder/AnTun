@@ -102,6 +102,9 @@ a { color: inherit; text-decoration: none; }
 .nav-item { gap: 12px; }
 
 /* 侧栏底部：平台标识 / 连接状态 / 版本号。原来是内联样式，电视上没法放大 */
+/* 三行之间的间距写在类里：内联 gap 在 Chromium 66（索尼电视 WebView）上会被整条丢弃，
+   三行会贴成一坨（平台、连接状态、版本号挤在一起）。 */
+.side-foot { display: flex; flex-direction: column; gap: 10px; }
 .side-meta { display: flex; align-items: center; gap: 8px; padding: 0 8px; font-size: 11.5px; }
 .side-conn {
   display: flex; align-items: center; gap: 9px; padding: 10px 12px; border-radius: 12px;
@@ -282,7 +285,21 @@ a { color: inherit; text-decoration: none; }
    电视端 html.tv 才能整体放大（内联样式没加 !important 就压不住）。 */
 .connect-options-title { font-size: 13px; }
 .rate-value { font-size: 20px; margin-top: 4px; }
-.sub-missing { font-size: 11.5px; }
+/* 「订阅模式已开启但没导入节点」提示：文案一行、按钮另起一行居中。
+   原来按钮和文案挤在同一行，电视上「去导入」被压成两行竖排。 */
+.sub-missing {
+  display: flex; flex-direction: column; align-items: center;
+  gap: 8px; text-align: center;
+  font-size: 11.5px; color: var(--warn);
+}
+.sub-missing-line { display: inline-flex; align-items: center; gap: 8px; }
+.sub-missing-line > svg { flex: none; }
+/* 两个次选动作并排一行、整体水平居中：文案已经在上面独占一行，
+   按钮再各占一行会把卡片拉得太高，两个并排刚好 */
+.sub-missing-actions {
+  display: flex; flex-direction: row; align-items: center; justify-content: center;
+  gap: 8px; margin-top: 2px; flex-wrap: wrap;
+}
 /* 设置页里降级为只读的协议项：与可点的分段控件同高，避免整行跳动 */
 .proto-readonly {
   display: inline-flex; align-items: center; gap: 8px;
@@ -368,8 +385,9 @@ a { color: inherit; text-decoration: none; }
    会把这里连同行内 10.5px 一起顶成正文大小。 */
 .home-node-pick-sub { font-size: 10.5px; color: var(--text-3); }
 .home-node-pick-warn { font-size: 11.5px; color: var(--warn); }
-/* 卡片右下角的次选动作（如订阅模式下「改用 WARP」）：靠右、不抢主按钮 */
-.home-node-pick-foot { display: flex; justify-content: flex-end; margin-top: 4px; }
+/* 卡片底部的次选动作（如订阅模式下「改用 WARP」）：单独一行、水平居中。
+   原来靠右，和上面居中的「去导入」摆在一起时左右各一个，看着像随手丢的。 */
+.home-node-pick-foot { display: flex; justify-content: center; margin-top: 4px; }
 /* 上次连接失败的原因：与节点提示同区，橙色不抢眼但能看见操作入口 */
 .home-last-error {
   display: flex; align-items: flex-start; gap: 8px;
@@ -793,13 +811,24 @@ html.tv .node-search input:focus-visible { box-shadow: none !important; }
 html.tv .segment button { font-size: 26px; padding: 16px 30px; border-radius: 12px; }
 html.tv .node-row { padding: 14px 16px; gap: 16px; }
 html.tv .node-row .cell svg { width: 28px; height: 28px; }
+/* 操作列在电视上要装下「星标 + ✓ 当前选择」（27px 字号约 174px），
+   桌面口径的 132px 会把状态文字折成两行 */
+html.tv .node-row.t, html.tv .table-head.t {
+  grid-template-columns: minmax(0, 1.2fr) .5fr minmax(0, 1.15fr) .55fr .7fr 240px;
+}
 html.tv .table-head { padding: 12px 16px; }
 html.tv .node-empty { font-size: 26px; padding: 48px; }
 html.tv .node-pinned { font-size: 26px; padding: 16px 20px; }
 html.tv .field-row { gap: 24px; padding: 16px 0; }
 html.tv .field-label .t { font-size: 30px; }
 html.tv .field-label .d { font-size: 26px; }
-html.tv .input, html.tv .select { font-size: 26px; height: 58px; }
+/* 单行输入框 / 下拉固定 58px 高；textarea 必须排除 ——
+   它按 rows 行数撑高，硬写 58px 会让 26px 的三行字叠在一起，边框也包不住内容 */
+html.tv .input:not(textarea), html.tv .select { font-size: 26px; height: 58px; }
+html.tv textarea.input {
+  font-size: 24px; line-height: 1.7; height: auto !important;
+  min-height: 176px; max-height: none; padding: 16px 20px;
+}
 /* 用 .connect-ring 前缀压过后面的 html.tv .muted（26px），否则副标题按 26px 排会被截断 */
 html.tv .connect-ring .connect-sub { font-size: 22px !important; max-width: 300px; }
 /* 连接环本身也得跟着放大：210px 的圈里塞不下 24px 的标签和副标题，
@@ -825,6 +854,23 @@ html.tv .saved-search { height: 58px; padding: 0 18px; gap: 12px; border-radius:
 html.tv .saved-search .input { font-size: 26px; }
 html.tv .saved-search svg { width: 26px; height: 26px; }
 html.tv .saved-toolbar .select { width: auto !important; min-width: 250px !important; }
+/* 收藏行字号必须统一：协议/地址两个单元格挂着 .muted，被 html.tv .muted 的
+   26px !important 顶到正文大小，而名称/延迟/速度还停在桌面口径的 12px ——
+   同一行里出现两种字号。这里把所有单元格统一到 26px，勾选框与 4 个操作按钮按
+   电视口径放大（原来 27px 的按钮塞 14px 图标，3 米外看不见）。
+   操作列加宽到 264px（4×56 + 3×8），地址列相应加宽，避免 IP:端口 被截断。 */
+html.tv .saved-head, html.tv .saved-row {
+  grid-template-columns: 28px 1.7fr .5fr 1.55fr .5fr .65fr 264px; gap: 14px;
+}
+html.tv .saved-head .cell, html.tv .saved-row .cell { font-size: 26px; }
+html.tv .saved-row .cell.muted, html.tv .saved-head .cell.muted { font-size: 26px !important; }
+html.tv .saved-row .cell svg { width: 26px; height: 26px; }
+html.tv .saved-check { width: 28px; height: 28px; border-radius: 8px; }
+html.tv .saved-check svg { width: 18px; height: 18px; }
+html.tv .saved-actions { gap: 0; }
+html.tv .saved-actions > * + * { margin-left: 8px; }
+html.tv .saved-actions .icon-btn { width: 56px; height: 56px; border-radius: 14px; }
+html.tv .saved-actions .icon-btn svg { width: 28px; height: 28px; }
 html.tv .badge { font-size: 24px; padding: 6px 14px; }
 /* 图标按钮和开关在手机上靠手指精确点，34px 够用；电视上必须放成能看清的焦点目标，
    否则遥控器停在刷新/删除这种小按钮上时，用户根本看不出焦点在哪 */
@@ -923,6 +969,10 @@ html.tv .proto-available, html.tv .proto-lock { font-size: 22px; }
 html.tv .proto-hint { font-size: 22px; }
 html.tv .backup-counts, html.tv .backup-import-title { font-size: 24px; }
 html.tv .backup-hint { font-size: 24px; line-height: 1.6; }
+/* 导入区是 flex 列 + gap:8 —— Chromium 66 丢掉 flex gap 后，粘贴框和「导入 /
+   选择本机备份」直接贴在一起（粘贴框还被压成 58px 高，字叠成一坨）。用 margin 兜底 */
+html.tv .backup-import { gap: 0; }
+html.tv .backup-import > * + * { margin-top: 16px; }
 html.tv .qr-url, html.tv .qr-line { font-size: 22px; }
 html.tv .mono.qr-url { font-size: 20px; }
 html.tv .sync-title { font-size: 26px; }
@@ -938,6 +988,14 @@ html.tv .connect-options-title { font-size: 26px !important; }
 html.tv .rate-value { font-size: 44px !important; margin-top: 8px; }
 html.tv .saved-empty-text { font-size: 24px !important; }
 html.tv .msg-line { font-size: 22px !important; }
+/* 导入结果 / 测速状态 / 订阅刷新结果：桌面 12px 的绿色成功行，电视上远看就是一条绿线。
+   这三处原本都是 12px（.backup-msg / .test-msg 走样式表，订阅那条是内联 fontSize），
+   统一抬到 24px；图标跟着放大，否则 13px 的对勾配 24px 文字会显得像个小逗号 */
+html.tv .backup-msg, html.tv .test-msg, html.tv .inline-msg { font-size: 24px; gap: 0; }
+html.tv .inline-msg { font-size: 24px !important; }
+html.tv .backup-msg > svg, html.tv .test-msg > svg, html.tv .inline-msg > svg {
+  width: 26px; height: 26px; flex: none; margin-right: 10px;
+}
 /* 规则类型徽标：桌面写的是内联 10px，只能用 !important 盖住 */
 html.tv .badge-xs { font-size: 22px !important; padding: 6px 12px; }
 /* 日志行 / 诊断行：等宽小字，桌面 12px 放到电视上完全读不出，正文字号起步 */
@@ -958,6 +1016,12 @@ html.tv .page-wrap.stack > * + * { margin-top: 22px; }
    元素（开关贴右、排序框贴右），给兄弟加 margin-left 会把 auto 覆盖掉。 */
 html.tv .btn { gap: 0; }
 html.tv .btn > svg { margin-right: 10px; }
+/* 按钮行（备份导出、导入、局域网同步、应用更新）：桌面靠 .backup-actions / .action-row
+   的 gap 拉开 8~10px，电视上 gap 失效后「保存文件|复制文本」「合并|替换|忽略」
+   「导入|选择本机备份」「检查更新|下载并安装」全部贴成一整块，
+   焦点框会直接压到相邻按钮上，看不出是几个独立按钮 */
+html.tv .backup-actions, html.tv .action-row { gap: 0; }
+html.tv .backup-actions > * + *, html.tv .action-row > * + * { margin-left: 18px; }
 
 /* 分段按钮（模式页「WARP 直连 / 订阅模式」、规则页「代理模式」）：
    桌面靠父容器的 gap 拉开，电视上 gap 失效后两个按钮会贴成一整块 ——
@@ -978,6 +1042,11 @@ html.tv .side-meta { gap: 0; }
 html.tv .side-meta > svg { margin-right: 10px; }
 html.tv .side-conn { gap: 0; }
 html.tv .side-conn > svg { margin-right: 10px; }
+/* 侧栏底部三行（平台 / 连接状态 / 版本号）：原本靠内联 gap:10 拉开，
+   Chromium 66 丢掉 gap 后三行完全贴住，远看像一句连着的字，必须用 margin 补回来 */
+html.tv .side-foot { gap: 0; }
+html.tv .side-foot > * + * { margin-top: 16px; }
+html.tv .side-ver { line-height: 1.5; }
 
 html.tv .topbar-headline { gap: 0; }
 html.tv .topbar-headline > *:not(:last-child) { margin-right: 12px; }
@@ -1034,11 +1103,13 @@ html.tv .rule-add-row { gap: 0; }
 html.tv .rule-add-row > *:not(:last-child) { margin-right: 16px; }
 html.tv .log-toolbar { gap: 0; }
 html.tv .log-toolbar > *:not(:last-child) { margin-right: 16px; }
-html.tv .sub-missing { gap: 0 !important; flex-wrap: wrap; }
-html.tv .sub-missing > *:not(:last-child) { margin-right: 10px; }
-/* 提示语在 300px 宽的选节点卡片里必然两行，按钮再挤在同一行会把「导入节点」
-   折断成「导 / 入节点」；允许换行后按钮落到下一行右侧，文案按整行宽度折 */
-html.tv .sub-missing .btn { margin-left: auto; margin-top: 8px; }
+html.tv .sub-missing { gap: 0 !important; }
+html.tv .sub-missing-line { gap: 0; }
+html.tv .sub-missing-line > *:not(:last-child) { margin-right: 12px; }
+/* 两个按钮并排：Chromium 66 直接丢 flex gap，靠右外边距拉开
+   （左外边距会盖掉容器里的居中/自动外边距） */
+html.tv .sub-missing-actions { gap: 0; margin-top: 18px; }
+html.tv .sub-missing-actions > * + * { margin-left: 20px; }
 
 html.tv .log-line { gap: 0; }
 html.tv .log-line > *:not(:last-child) { margin-right: 16px; }
@@ -1083,6 +1154,13 @@ html.tv .msg-line > svg { margin-right: 8px; }
    auto 会让两者的 fr 分配不一致，导致前面各列错位 */
 .node-row.t, .table-head.t { grid-template-columns: 1.25fr .52fr 1.3fr .62fr .78fr 132px; }
 .node-row.t .cell:last-child { white-space: nowrap; display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+/* 「✓ 当前选择 / 选择」整体不可压缩：允许收缩时勾选图标会和文字断成两行 */
+.node-pick-state {
+  display: inline-flex; align-items: center; gap: 6px;
+  flex: none; white-space: nowrap; color: var(--text-3);
+}
+.node-pick-state.on { color: var(--success); }
+.node-pick-state > svg { flex: none; }
 .node-row-actions .icon-btn { width: 26px; height: 26px; border-radius: 8px; }
 .icon-btn.starred { color: var(--brand); border-color: var(--brand); background: var(--brand-soft); }
 .node-stat { font-variant-numeric: tabular-nums; }
@@ -1138,8 +1216,8 @@ html.tv .sub-name-field > span { margin-right: 16px; font-size: 26px; }
 @media (max-width: 860px) {
   /* 订阅节点表：只留「名称 / 延迟 / 速度 / 操作」四列，但名称列给到 220px，
      整表 560px 起 —— 超出的部分由 .hscroll 横向滑动，而不是把名称压成「优…」 */
-  .sub-table { min-width: 560px; }
-  .node-row.t, .table-head.t { grid-template-columns: minmax(220px, 1fr) 66px 92px 108px; }
+  .sub-table { min-width: 580px; }
+  .node-row.t, .table-head.t { grid-template-columns: minmax(220px, 1fr) 66px 92px 128px; }
   .node-row.t .cell:last-child { gap: 4px; }
   .node-row.t .cell:last-child .icon-btn { width: 24px; height: 24px; }
   /* 收藏页七列（勾选/名称/协议/地址/延迟/速度/操作）按内容定宽，
@@ -1215,6 +1293,13 @@ html.tv .sub-name-field > span { margin-right: 16px; font-size: 26px; }
   gap: 8px;
   flex-wrap: wrap;
   justify-content: flex-end;
+}
+/* 通用按钮行（关于页的应用更新）：与 .backup-actions 同理，
+   间距必须写在类里，电视端才能用 margin 兜底 */
+.action-row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 .backup-note {
   display: flex;
@@ -1376,6 +1461,14 @@ html.tv .sub-name-field > span { margin-right: 16px; font-size: 26px; }
   font-size: 12px;
   line-height: 1.6;
   margin-top: 10px;
+}
+/* 模式页订阅刷新结果：原来是内联 fontSize:12，电视端改不动，抽成类 */
+.inline-msg {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 /* ============ 应用自更新进度 ============

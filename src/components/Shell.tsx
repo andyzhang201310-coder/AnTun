@@ -100,9 +100,8 @@ export function Sidebar() {
           })}
         </nav>
 
-        <div style={{
+        <div className="side-foot" style={{
           borderTop: '1px solid var(--border)', paddingTop: 14, marginTop: 8,
-          display: 'flex', flexDirection: 'column', gap: 10,
         }}>
           <div className="side-meta muted">
             <PlatformIcon p={platform} />

@@ -500,16 +500,27 @@ export function HomePage() {
                 </div>
               </div>
             )}
+            {/* 提示语一行，「去导入」「改用 WARP」各占一整行且水平居中：
+                挤在同一行时窄卡片里提示语会被按钮压得只剩半句，
+                电视上更会把「去导入」折成竖排。两个按钮并成一组，
+                免得下面还有一个孤零零靠右的「改用 WARP」。 */}
             {settings.connMode === 'subscription' && !subNodes.length && (
-              <div className="sub-missing" style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--warn)' }}>
-                <AlertCircle size={13} /><span>{t('subMissing')}</span>
-                <button className="btn btn-ghost btn-sm" onClick={() => store.setPage('modes')}>{t('goImportSub')}</button>
+              <div className="sub-missing">
+                <span className="sub-missing-line">
+                  <AlertCircle size={13} /><span>{t('subMissing')}</span>
+                </span>
+                <div className="sub-missing-actions">
+                  <button className="btn btn-ghost btn-sm" onClick={() => store.setPage('modes')}>{t('goImportSub')}</button>
+                  <button className="btn btn-ghost btn-sm" disabled={switching} onClick={() => void pinWarp(null)}>
+                    {t('switchToWarp')}
+                  </button>
+                </div>
               </div>
             )}
-            {/* 订阅模式下还没选节点（比如刚开订阅模式、或订阅里一个节点都没导入）时，
-                卡片右下角给一个出口：直接切回 WARP 自动选点。桌面端一直有这入口，
-                手机上没有的话用户只能去「模式」页跳一圈。 */}
-            {settings.connMode === 'subscription' && !subNode && (
+            {/* 已经导入了节点但还没选（比如刚切到订阅模式）：卡片底部给一个出口，
+                直接切回 WARP 自动选点。一个节点都没有时上面那块里已经有「改用 WARP」，
+                这里不再重复渲染。 */}
+            {settings.connMode === 'subscription' && !subNode && subNodes.length > 0 && (
               <div className="home-node-pick-foot">
                 <button className="btn btn-ghost btn-sm" disabled={switching} onClick={() => void pinWarp(null)}>
                   {t('switchToWarp')}

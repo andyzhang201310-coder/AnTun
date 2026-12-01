@@ -391,8 +391,8 @@ export function ModesPage() {
             )}
             {listMsg && (
               <div
-                style={{ display: 'flex', alignItems: 'flex-start', gap: 6, marginTop: 10, fontSize: 12, lineHeight: 1.5,
-                  color: listMsg.ok ? 'var(--success)' : 'var(--danger)' }}
+                className="inline-msg"
+                style={{ marginTop: 10, color: listMsg.ok ? 'var(--success)' : 'var(--danger)' }}
               >
                 {listMsg.ok ? <Check size={13} style={{ marginTop: 2, flexShrink: 0 }} /> : <AlertCircle size={13} style={{ marginTop: 2, flexShrink: 0 }} />}
                 <span style={{ wordBreak: 'break-word' }}>{listMsg.text}</span>
@@ -485,7 +485,9 @@ export function ModesPage() {
                         >
                           <Star size={14} fill={isSaved ? 'var(--brand)' : 'none'} />
                         </button>
-                        <span style={{ color: selected ? 'var(--success)' : 'var(--text-3)' }}>
+                        {/* 状态文字不能和星标按钮一起被压缩：flex 项默认 min-width:auto
+                            在 27px 字号下会把「✓ 当前选择」挤成两行，所以给它 nowrap + flex:none */}
+                        <span className={`node-pick-state${selected ? ' on' : ''}`}>
                           {selected ? <><Check size={14} /> {t('frontSelected')}</> : t('select')}
                         </span>
                       </span>
