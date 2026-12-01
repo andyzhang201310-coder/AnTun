@@ -8,6 +8,7 @@ mod endpoint_probe;
 mod net_diag;
 mod node_test;
 mod psiphon;
+mod redact;
 mod subscription;
 mod sync;
 mod vault;

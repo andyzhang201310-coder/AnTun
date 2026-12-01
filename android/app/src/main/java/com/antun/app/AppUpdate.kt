@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Base64
 import android.util.Log
 import androidx.core.content.FileProvider
 import org.json.JSONArray
@@ -13,7 +14,10 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.KeyFactory
 import java.security.MessageDigest
+import java.security.Signature
+import java.security.spec.X509EncodedKeySpec
 
 /**
  * 安卓端应用内更新。
@@ -25,7 +29,11 @@ import java.security.MessageDigest
  * 2026-11-29 实测国内网络下 github.com:443 经常不通（MuMu 里 ping 通但 TCP 超时），
  * 而 api.github.com 与 objects.githubusercontent.com 可达。API 的 release assets
  * 自带 `digest: sha256:...` 和 asset id，用 `/releases/assets/{id}` + Accept: octet-stream
- * 下载会 302 到 objects.githubusercontent.com，绕开被拦的域名，也不用另存一份 update.json。
+ * 下载会 302 到 objects.githubusercontent.com，绕开被拦的域名。
+ *
+ * 从 1.9.18 起清单必须验签：Release 里必须有 `update.json` 与 `update.json.sig`，
+ * 用内置公钥验 ECDSA P-256 / SHA-256。版本号与 SHA256 一律取自签名清单，
+ * API 返回的 digest 只用于交叉核对——否则「谁改了 Release 谁就能发安装包」。
  */
 object AppUpdate {
     private const val TAG = "AnTunUpdate"
@@ -33,6 +41,15 @@ object AppUpdate {
         "https://api.github.com/repos/andyzhang201310-coder/AnTun/releases/latest"
     private const val ASSET_API =
         "https://api.github.com/repos/andyzhang201310-coder/AnTun/releases/assets/"
+    private const val MANIFEST_ASSET = "update.json"
+    private const val MANIFEST_SIG_ASSET = "update.json.sig"
+
+    /**
+     * 清单签名公钥（SPKI DER，base64）。与桌面端 `app_update.rs` 里的是同一把钥，
+     * 只是 ring 要裸点、Java 要 SPKI。私钥只在本机 .keys/，换钥必须发版。
+     */
+    private const val UPDATE_PUBKEY_SPKI =
+        "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEDbVXJys36KOcoq/un8BAXpgkDelaJb69AscxClvDJCVw1+T9i4EJuFmJEvBQqSAtasMBkhUkeeZRkCMptQDGEg=="
 
     /** 当前设备的 ABI 对应的资产键（与清单里的字段名一致） */
     private fun abiKey(): String {
@@ -67,36 +84,105 @@ object AppUpdate {
         }
     }
 
-    /** 从 GitHub release 的 assets 里挑出当前 ABI 的 APK */
-    private fun pickAsset(release: JSONObject): Asset? {
-        val version = release.optString("tag_name").removePrefix("v")
-        val abi = abiKey()
-        if (version.isEmpty()) return null
-        val assets: JSONArray = release.optJSONArray("assets") ?: return null
-        val wanted = "AnTun_${version}_$abi.apk"
-        var found: JSONObject? = null
+    private fun fetchBytes(url: String, accept: String, timeoutMs: Int = 20000): ByteArray {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = timeoutMs
+            readTimeout = timeoutMs
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "AnTun-Android/${BuildConfig.VERSION_NAME}")
+            setRequestProperty("Accept", accept)
+        }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) throw IOException("请求失败：HTTP $code")
+            return conn.inputStream.use { it.readBytes() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun assetByName(release: JSONObject, name: String): JSONObject? {
+        val assets = release.optJSONArray("assets") ?: return null
         for (i in 0 until assets.length()) {
             val a = assets.optJSONObject(i) ?: continue
-            val name = a.optString("name")
-            // 优先精确匹配；老版本命名不规矩时再用 ABI 后缀兜底。
-            if (name == wanted || (name.contains(abi) && name.endsWith(".apk"))) {
-                found = a
-                break
-            }
+            if (a.optString("name") == name) return a
         }
-        val asset = found ?: return null
-        val id = asset.optLong("id")
-        if (id <= 0) return null
-        // GitHub API 现在给 release asset 带 digest，省掉再下一份 update.json。
-        val digest = asset.optString("digest")
-        val sha = if (digest.startsWith("sha256:")) digest.substring(7) else ""
+        return null
+    }
+
+    /** 验清单签名。任何失败都抛异常——没有「验不了就放行」的降级路径 */
+    private fun verifyManifest(bytes: ByteArray, sigBase64: String) {
+        val trimmed = sigBase64.trim()
+        if (trimmed.isEmpty()) throw IOException("更新清单签名为空，已拒绝更新")
+        val key = try {
+            KeyFactory.getInstance("EC").generatePublic(
+                X509EncodedKeySpec(Base64.decode(UPDATE_PUBKEY_SPKI, Base64.DEFAULT)),
+            )
+        } catch (t: Throwable) {
+            // 内置公钥解析失败是打包事故，绝不能落到「验签通过」分支
+            throw IOException("内置更新公钥异常：${t.message}")
+        }
+        val verifier = Signature.getInstance("SHA256withECDSA")
+        verifier.initVerify(key)
+        verifier.update(bytes)
+        val ok = try {
+            verifier.verify(Base64.decode(trimmed, Base64.DEFAULT))
+        } catch (t: Throwable) {
+            false
+        }
+        if (!ok) throw IOException("更新清单签名无效（可能被篡改或来自非官方发布），已拒绝更新")
+    }
+
+    /** 下载 update.json 与 update.json.sig，验签后返回清单 */
+    private fun loadSignedManifest(release: JSONObject): JSONObject {
+        val manifestAsset = assetByName(release, MANIFEST_ASSET)
+            ?: throw IOException("该版本没有 update.json，无法验证更新来源，请到 GitHub Release 手动下载")
+        val sigAsset = assetByName(release, MANIFEST_SIG_ASSET)
+            ?: throw IOException("该版本没有 update.json.sig，拒绝在无签名的情况下更新")
+        val bytes = fetchBytes(ASSET_API + manifestAsset.optLong("id"), "application/octet-stream")
+        val sigText = String(
+            fetchBytes(ASSET_API + sigAsset.optLong("id"), "application/octet-stream"),
+            Charsets.UTF_8,
+        )
+        verifyManifest(bytes, sigText)
+        return JSONObject(String(bytes, Charsets.UTF_8))
+    }
+
+    /**
+     * 版本号 / 包名 / 哈希一律取自**签名清单**；API 只用来拿下载地址与交叉核对。
+     * 这样即便 Release 资产被人替换，清单签名也对不上，客户端不会装。
+     */
+    private fun pickAsset(release: JSONObject): Asset? {
+        val tagVersion = release.optString("tag_name").removePrefix("v")
+        if (tagVersion.isEmpty()) return null
+        val manifest = loadSignedManifest(release)
+        val version = manifest.optString("version")
+        if (version.isEmpty() || version != tagVersion) {
+            throw IOException("更新清单版本（$version）与 Release（$tagVersion）不一致，已拒绝更新")
+        }
+        val abi = abiKey()
+        val entry = manifest.optJSONObject("android")?.optJSONObject(abi)
+            ?: throw IOException("更新清单里没有本机 ABI（$abi）的安装包")
+        val name = entry.optString("name").ifEmpty { "AnTun_${version}_$abi.apk" }
+        val sha = entry.optString("sha256")
+        if (sha.length != 64) throw IOException("更新清单缺少安装包哈希，已拒绝更新")
+        val declaredSize = entry.optLong("size")
+        // 下载地址按签名清单里的包名精确匹配，避免清单被换成别的资产
+        val apiAsset = assetByName(release, name)
+            ?: throw IOException("Release 里找不到 $name，请稍后重试或手动下载")
+        val id = apiAsset.optLong("id")
+        if (id <= 0) throw IOException("Release 资产缺少下载 id")
+        val digest = apiAsset.optString("digest")
+        if (digest.startsWith("sha256:") && !digest.substring(7).equals(sha, ignoreCase = true)) {
+            throw IOException("安装包哈希与 Release 记录不一致，已拒绝更新")
+        }
         return Asset(
             version = version,
             url = "$ASSET_API$id",
-            name = asset.optString("name").ifEmpty { wanted },
-            size = asset.optLong("size"),
+            name = name,
+            size = if (declaredSize > 0) declaredSize else apiAsset.optLong("size"),
             sha256 = sha,
-            notes = release.optString("body"),
+            notes = manifest.optString("notes", release.optString("body")),
         )
     }
 

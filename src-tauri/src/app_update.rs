@@ -1,9 +1,15 @@
-//! 应用整包自更新：从 GitHub Release 读取 update.json 清单，校验 SHA256 后静默覆盖安装。
+//! 应用整包自更新：从 GitHub Release 读取 update.json 清单，验签 + 校验 SHA256 后静默覆盖安装。
 //!
 //! 与 core_update.rs 的区别：这里更新的是 AnTun 本体（NSIS 安装包），
-//! 不是 %APPDATA% 里的 mihomo/psiphon。清单随每个 Release 一起发布，
-//! 所以无需额外维护签名私钥；完整性由清单里的 sha256 保证。
+//! 不是 %APPDATA% 里的 mihomo/psiphon。
+//!
+//! 清单必须带 `update.json.sig`（ECDSA P-256 / SHA-256，DER 转 base64），
+//! 公钥内嵌在下方常量里。签名把「能发版」从「能写 Release」收紧到「持有私钥」：
+//! 即使 GitHub 账号或 Release 资产被改，客户端也会拒绝安装。
+//! 签名缺失同样拒绝——不允许「没有签名就放行」的降级路径。
 
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_ASN1};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -19,7 +25,34 @@ const GH_API: &str = "https://api.github.com";
 const GH_PROXY: &str = "https://ghfast.top/";
 const ANTUN_REPO: &str = "andyzhang201310-coder/AnTun";
 const MANIFEST_NAME: &str = "update.json";
+const SIG_SUFFIX: &str = ".sig";
 const EVENT_PROGRESS: &str = "app-update-progress";
+
+/// 更新清单签名公钥（未压缩点格式 0x04||X||Y，base64）。私钥在 .keys/update-signing-key.pem。
+///
+/// 注意格式：ring 的 `UnparsedPublicKey` 吃的是裸点，不是 SPKI DER。
+/// 安卓侧 `X509EncodedKeySpec` 要的才是 SPKI（见 AppUpdate.kt），两者是同一把钥。
+/// 换钥必须发版，否则老客户端验不过新清单。
+const UPDATE_PUBKEY_B64: &str =
+    "BA21VycrN+ijnKKv7p/AQF6YJA3pWiW+vQLHMQpbwyQlcNfk/YuBCbhZiRLwUKkgLWrDAZIVJHnmUZAjKbUAxhI=";
+
+/// 校验清单签名。签名格式：DER 编码的 ECDSA P-256 + SHA-256，base64 单行。
+fn verify_manifest_signature(manifest: &[u8], sig_text: &str) -> Result<(), String> {
+    let truncated = sig_text.trim();
+    if truncated.is_empty() {
+        return Err("更新清单缺少签名（update.json.sig 为空），已拒绝更新".into());
+    }
+    let key = B64
+        .decode(UPDATE_PUBKEY_B64)
+        .map_err(|e| format!("内置公钥损坏: {}", e))?;
+    let sig = B64
+        .decode(truncated)
+        .map_err(|_| "更新清单签名格式非法，已拒绝更新".to_string())?;
+    UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, &key)
+        .verify(manifest, &sig)
+        .map_err(|_| "更新清单签名无效（可能被篡改或来自非官方发布），已拒绝更新".to_string())
+}
+
 
 #[derive(Deserialize)]
 struct GhRelease {
@@ -152,11 +185,33 @@ fn manifest_url() -> Result<String, String> {
 
 fn read_manifest() -> Result<UpdateManifest, String> {
     let url = manifest_url()?;
-    let text = if url.starts_with("http://") || url.starts_with("https://") {
-        curl_text_any(&url, 12, 6)?
+    let is_remote = url.starts_with("http://") || url.starts_with("https://");
+
+    // 本地签名文件覆盖：端到端测试时把清单指到本地 http 服务，签名也一起指过去
+    let sig_override = std::env::var("ANTUN_UPDATE_MANIFEST_SIG")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+
+    let (text, sig_text) = if is_remote {
+        let text = curl_text_any(&url, 12, 6)?;
+        let sig_text = match &sig_override {
+            Some(path) => std::fs::read_to_string(path)
+                .map_err(|e| format!("读取本地签名失败: {}", e))?,
+            // 签名必须和清单一起取：取不到就当作校验失败，不给「无签名放行」的口子
+            None => curl_text_any(&format!("{}{}", url, SIG_SUFFIX), 12, 6)
+                .map_err(|e| format!("更新清单签名获取失败（拒绝在无签名的情况下更新）: {}", e))?,
+        };
+        (text, sig_text)
     } else {
-        std::fs::read_to_string(&url).map_err(|e| format!("读取本地清单失败: {}", e))?
+        let text = std::fs::read_to_string(&url).map_err(|e| format!("读取本地清单失败: {}", e))?;
+        let sig_path = sig_override.unwrap_or_else(|| format!("{}{}", url, SIG_SUFFIX));
+        let sig_text = std::fs::read_to_string(&sig_path)
+            .map_err(|e| format!("读取本地签名失败（{}）: {}", sig_path, e))?;
+        (text, sig_text)
     };
+
+    verify_manifest_signature(text.as_bytes(), &sig_text)?;
     serde_json::from_str(&text).map_err(|e| format!("解析 update.json 失败: {}", e))
 }
 
@@ -390,6 +445,14 @@ fn install_blocking(app: AppHandle) -> Result<AppUpdateInfo, String> {
     if !is_newer(&manifest.version, &current) {
         return Err("当前已是最新版本".into());
     }
+    // 防回滚 + 防张冠李戴：签名只能证明「这份清单是我签的」，证明不了包名没写错。
+    // 多比一次版本与包名，避免手误把所有用户装成旧包。
+    if !manifest.asset.name.contains(&manifest.version) {
+        return Err(format!(
+            "更新清单异常：版本 {} 与安装包 {} 不匹配",
+            manifest.version, manifest.asset.name
+        ));
+    }
 
     let work_dir = app_dir(&app)?.join("app-update");
     std::fs::create_dir_all(&work_dir).map_err(|e| format!("创建更新目录失败: {}", e))?;
@@ -461,5 +524,29 @@ mod tests {
         assert_eq!(m.version, "1.9.0");
         assert_eq!(m.asset.size, 42);
         assert_eq!(m.published_at, 123);
+    }
+
+    /// 固定样本：用 .keys/ 里的私钥对 TEST_MANIFEST 签过一次。
+    /// 换签名密钥时这个 fixture 必须一起换，否则测试会失败（这是刻意的）。
+    const TEST_MANIFEST: &str = r#"{"version":"9.9.9","notes":"fixture","asset":{"name":"AnTun_9.9.9_x64-setup.exe","url":"https://example.com/a.exe","sha256":"abc","size":42}}"#;
+    const TEST_SIG: &str =
+        "MEQCIBK7baymwI147S/BshvFcqPkfWSzuz07v1TmOK5s+S3DAiANYxyr2VTmF6XK+uSRN45JjFj9Nr/FK4+2xIwb9TnSqQ==";
+
+    #[test]
+    fn accepts_valid_signature() {
+        verify_manifest_signature(TEST_MANIFEST.as_bytes(), TEST_SIG).expect("官方签名应通过");
+    }
+
+    #[test]
+    fn rejects_tampered_manifest() {
+        let tampered = TEST_MANIFEST.replace("9.9.9", "9.9.8");
+        let err = verify_manifest_signature(tampered.as_bytes(), TEST_SIG).unwrap_err();
+        assert!(err.contains("签名无效"), "实际错误：{err}");
+    }
+
+    #[test]
+    fn rejects_missing_or_broken_signature() {
+        assert!(verify_manifest_signature(TEST_MANIFEST.as_bytes(), "   ").is_err());
+        assert!(verify_manifest_signature(TEST_MANIFEST.as_bytes(), "不是base64!!").is_err());
     }
 }

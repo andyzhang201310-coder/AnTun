@@ -299,6 +299,8 @@ class CoreVpnService : VpnService() {
         ApiAuth.clear(this)
         // 配置若因异常残留在磁盘上，这里补删一次（正常路径启动成功时已删）
         runCatching { File(filesDir, "antun/config.yaml").delete() }
+        // 内核已退出，日志文件不会再被写：这时把残留的节点链接/token 抹掉
+        Redact.sanitizeCoreLog(File(filesDir, "antun/core.log"))
         tunFd = -1
         worker?.interrupt()
         worker = null

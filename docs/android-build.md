@@ -393,6 +393,13 @@ TV 适配          1920×1080 视口下 html.tv 生效；断点逻辑与桌面�
 API 自带的 `digest: sha256:...` 直接用于校验，不用再维护第二份清单。
 桌面端仍走 `update.json`，两边互不影响。
 
+**1.9.18 起改为「清单验签」**：API 的 digest 只证明「文件与 GitHub 记录一致」，挡不住
+「谁改了 Release 谁就能发安装包」。现在 Release 必须同时上传 `update.json` 与
+`update.json.sig`，安卓端通过 asset 通道取这两个文件，用内置公钥验 ECDSA P-256 签名，
+版本号 / 包名 / SHA256 一律取自签名清单，API 的 digest 只作交叉核对。
+缺签名、签名无效、版本与 tag 不符、ABI 缺失——任一条都直接报错，不降级放行。
+发版多一步签名，命令见 `docs/security-hardening.md` 第 5.3 节。
+
 验证（Sony BRAVIA_ATV3_4K_CN / Android 9 / WebView 66 / 1920×1080 density 320，
 以及 MuMu / Android 15 / 360dp 与 600dp 两档）：
 

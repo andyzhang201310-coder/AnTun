@@ -122,7 +122,85 @@ AES/GCM/NoPadding，IV 与密文拼接后 Base64，前缀同 `ANTUN-ENC1:`。
 > 残余风险：旧版本写进 leveldb 的明文是**逻辑删除**，物理数据块仍留在旧 `.ldb` 里，
 > 需 compaction 或「清除应用数据后重新导入」才会彻底消失。新写入的数据全部是密文。
 
-## 5. 仍未处理（P3）
+## 5. P3：更新清单签名与日志脱敏（1.9.18）
 
-1. 更新清单签名（minisign / cosign）与防回滚；
-2. 日志脱敏（`log-level: info` 会记录目标域名与出站地址，不含密码）。
+### 5.1 更新清单签名
+
+**问题**：清单 `update.json` 决定「下哪个包、用哪个 SHA256 校验」。原来是纯 HTTPS +
+GitHub 账号保护，一旦账号被盗、Release 资产被替换，客户端会把攻击者的安装包当新版装上去。
+SHA256 只证明「下载到的文件与清单一致」，而清单本身没有任何可信来源。
+
+**方案**：ECDSA P-256 + SHA-256 签名，公钥内嵌客户端，私钥只在本机 `.keys/`。
+
+| 环节 | 实现 |
+|---|---|
+| 私钥 | `.keys/update-signing-key.pem`（PKCS#8，已 gitignore，不进仓库、不进 CI） |
+| 签名 | `node scripts/sign-update-manifest.cjs update.json` → `update.json.sig`（DER 转 base64） |
+| 桌面验签 | `app_update.rs`：`ring::ECDSA_P256_SHA256_ASN1`，公钥为裸点（65 字节） |
+| 安卓验签 | `AppUpdate.kt`：`SHA256withECDSA` + `X509EncodedKeySpec`，公钥为 SPKI |
+| 清单来源（安卓） | 通过 API asset 通道下载 `update.json` 与 `.sig`，版本号/包名/SHA256 **一律取自签名清单** |
+| 交叉核对 | 安卓额外比对 GitHub API 的 `digest` 与清单 sha256，任一不符即拒绝 |
+| 版本一致性 | Release 的 `tag_name` 必须与清单 `version` 相同；桌面端还要求包名含版本号 |
+
+**拒绝路径（全部硬失败，没有「验不了就放行」）**：
+
+- 签名文件缺失、为空、base64 非法、验签失败；
+- 清单版本与 Release 标签不一致；
+- 清单里没有本机 ABI 的条目；
+- 安装包 SHA256 与 Release 记录的 digest 不一致。
+
+**防回滚**：旧清单重放无害——`is_newer` 判定不通过就不会提示更新，安装入口也会再判一次。
+
+> 公钥是「一次性」的：换密钥必须发版，否则老客户端验不过新清单。私钥丢失同理。
+
+### 5.2 日志脱敏
+
+**问题**：内核 `log-level: info` 把每个连接的目标域名写进 `core.log`，等于在磁盘上留一份
+访问记录；节点分享链接（含 UUID/密码）、订阅 token、WARP 私钥也可能随错误信息落盘。
+
+**方案**：
+
+1. **日志级别降到 `warning`**（桌面 `core.rs` / `configRenderer.ts`，安卓 `CoreConfig.kt`）：
+   逐连接的目标域名不再记录，配置错误、端口占用、握手失败仍在 warning 以上。
+2. **逐行脱敏**（`src-tauri/src/redact.rs` / `android/.../Redact.kt`，规则一致）：
+   - `vless://uuid@host` → `vless://***@host`
+   - `token=xxx` / `uuid=xxx` / `password=xxx` → `***`
+   - `secret: xxx` / `privateKey: xxx` → `***`
+   - IP 与域名**保留**：端口冲突、DNS 失败全靠它们定位，脱敏过头日志就废了。
+3. **桌面实现**：内核 stdout/stderr 改为管道，两个读线程逐行脱敏后写 `core.log`
+   （必须有人读，否则管道缓冲满了内核会阻塞在写日志上）。
+4. **安卓实现**：日志由 Go 内核直接写文件，拿不到逐行钩子，改为内核停止后整体重写脱敏；
+   超过 2 MB 直接删除（下次连接会重建）。logcat 里的测速 URL 也去掉了查询串。
+
+### 5.3 发版流程变更（重要）
+
+签名是发版的强制步骤，漏了会导致客户端拒绝更新：
+
+```bash
+node scripts/generate-update-manifest.cjs 1.9.18 <setup.exe> <notes.md> .tmp-rel/update.json \
+  --arm64 <arm64.apk> --v7a <v7a.apk>
+node scripts/sign-update-manifest.cjs .tmp-rel/update.json .tmp-rel/update.json.sig
+node scripts/sign-update-manifest.cjs --verify .tmp-rel/update.json .tmp-rel/update.json.sig
+
+gh release create v1.9.18 --verify-tag --notes-file <notes.md> \
+  <setup.exe> <arm64.apk> <v7a.apk> .tmp-rel/update.json .tmp-rel/update.json.sig
+```
+
+五个资产缺一不可：`update.json` 少签名，客户端会因为「无签名」直接拒绝更新。
+
+### 5.4 验收记录（2026-12-01，1.9.18）
+
+| 检查项 | 结果 |
+|---|---|
+| 三端验签一致性 | Node 签 → ring 验 `ok`、Java（同 Kotlin 路径）验 `verify=true` |
+| 篡改检测 | 改一个字段后 ring 报「签名无效」、Java `verify=false` |
+| 空签名 / 非法 base64 | 均返回明确错误，不进入下载 |
+| 桌面端到端 | 本地签名清单 → 正常提示新版本；篡改清单 → 报签名无效且不下载 |
+| 日志脱敏 | `core.log` 中 `vless://` 凭据、`token=`、`secret:` 均为 `***`；plain 行不受影响 |
+| 日志级别 | 连接后 `core.log` 不再出现逐连接目标域名 |
+
+## 6. 仍未处理
+
+1. 内核（mihomo）自身的更新包（`core_update.rs`）仍只校验 GitHub API 的 digest，未纳入签名链；
+2. 安卓 APK 安装包本身的签名未在客户端内二次校验（依赖系统安装器验签）；
+3. 旧版本写进 leveldb 的明文物理块需要 compaction 才会消失（见 4.4 残余风险）。

@@ -57,7 +57,9 @@ export function renderConfig(settings: Settings, rules: Rule[], endpoint: Endpoi
   // 局域网共享必须真的绑到对外地址：只写 allow-lan、bind 仍是回环时，别的设备连不上
   lines.push(`bind-address: ${allowLan ? '0.0.0.0' : '127.0.0.1'}`)
   lines.push('mode: rule')
-  lines.push('log-level: info')
+  // warning 而非 info：info 会把每个连接的目标域名写进 core.log，
+  // 等于在磁盘上留一份访问记录。排障需要的错误仍在 warning 以上。
+  lines.push('log-level: warning')
   lines.push(`ipv6: ${ipFamily !== 'v4'}`)
   lines.push(`external-controller: 127.0.0.1:${apiPort}`)
   lines.push('tcp-concurrent: true')

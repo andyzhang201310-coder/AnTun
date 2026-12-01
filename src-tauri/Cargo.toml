@@ -1,6 +1,6 @@
 [package]
 name = "antun"
-version = "1.9.17"
+version = "1.9.18"
 description = "AnTun - lightweight cross-platform WARP client"
 authors = ["AnTun"]
 edition = "2021"
@@ -20,6 +20,10 @@ tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.23"
+# 校验 update.json.sig（ECDSA P-256 / SHA-256）。ring 已由 boringtun 引入，直接用不增体积
+ring = "0.17"
+# 日志脱敏规则（分享链接凭据、token 参数、密钥）
+regex = "1"
 # 生成 WARP 设备密钥对（X25519），用于首次启动注册本机独享凭证
 x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
 # 纯 WireGuard 握手探测（端点延迟 = 一个 RTT，不建隧道不发数据）

@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 #[cfg(windows)]
@@ -1098,7 +1099,7 @@ mixed-port: {port}
 bind-address: {bind_addr}
 allow-lan: {allow_lan_str}
 mode: rule
-log-level: info
+log-level: warning
 ipv6: {ipv6}
 external-controller: 127.0.0.1:{api_port}
 secret: "{api_secret}"
@@ -1843,27 +1844,18 @@ fn attempt_connect(
         return Err(CANCELLED.into());
     }
     // 内核的 stdout/stderr 落到 core.log：配置非法、端口占用、节点握手失败
-    // 都会在这里留痕。以前一律 Stdio::null()，出问题只能看到「出口探测超时」。
-    let log_file = core_log_path(app)
+    // 都会在这里留痕。1.9.18 起改成管道 + 逐行脱敏：直接把文件句柄塞给 Stdio 虽然省事，
+    // 但内核日志会带出节点链接里的 UUID、订阅 token，等于在磁盘上攒一份凭据与访问记录。
+    let log_sink = core_log_path(app)
         .ok()
-        .and_then(|p| std::fs::File::create(p).ok());
+        .and_then(|p| std::fs::File::create(p).ok())
+        .map(|f| Arc::new(Mutex::new(f)));
     let mut cmd = proxy_free_command(&exe);
-    cmd.args(["-f", cfg_path.to_string_lossy().as_ref()]).stdin(Stdio::null());
-    match log_file {
-        Some(f) => {
-            let f2 = f.try_clone().ok();
-            cmd.stdout(Stdio::from(f));
-            if let Some(f2) = f2 {
-                cmd.stderr(Stdio::from(f2));
-            } else {
-                cmd.stderr(Stdio::null());
-            }
-        }
-        None => {
-            cmd.stdout(Stdio::null()).stderr(Stdio::null());
-        }
-    }
-    let child = match cmd.spawn() {
+    cmd.args(["-f", cfg_path.to_string_lossy().as_ref()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             // 启动失败也要把含凭据的配置删掉，别留在 app data 里
@@ -1874,6 +1866,17 @@ fn attempt_connect(
             return Err(format!("启动核心: {}", e));
         }
     };
+    // 读走 stdout/stderr 并脱敏写盘。必须有人读，否则管道缓冲满了内核会阻塞在写日志上。
+    if let Some(sink) = &log_sink {
+        if let Some(out) = child.stdout.take() {
+            let sink = sink.clone();
+            std::thread::spawn(move || crate::redact::pump(out, sink));
+        }
+        if let Some(err) = child.stderr.take() {
+            let sink = sink.clone();
+            std::thread::spawn(move || crate::redact::pump(err, sink));
+        }
+    }
     // 核心进程加入 Job：主程序异常退出时由系统一并结束，避免残留占用端口
     let job = bind_child_to_job(&child);
     if let Ok(mut guard) = state.job.lock() {

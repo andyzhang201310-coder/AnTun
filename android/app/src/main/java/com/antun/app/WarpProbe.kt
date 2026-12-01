@@ -158,6 +158,8 @@ object WarpProbe {
             apiSecret = ""
             runCatching { NativeCore.stop() }
             runCatching { dir.deleteRecursively() }
+            // 探测内核的日志里有 WARP 端点地址，停完统一脱敏
+            Redact.sanitizeCoreLog(File(activity.filesDir, "antun/core.log"))
         }
     }
 

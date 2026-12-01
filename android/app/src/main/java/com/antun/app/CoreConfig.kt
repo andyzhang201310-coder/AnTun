@@ -62,7 +62,9 @@ object CoreConfig {
             appendLine("allow-lan: false")
             appendLine("bind-address: 127.0.0.1")
             appendLine("mode: rule")
-            appendLine("log-level: info")
+            // warning 而非 info：info 会把每个连接的目标域名写进 core.log，
+            // 等于在磁盘上留一份访问记录。排障需要的错误仍在 warning 以上。
+            appendLine("log-level: warning")
             appendLine("ipv6: $ipv6")
             appendLine("external-controller: 127.0.0.1:$apiPort")
             appendLine("secret: \"$apiSecret\"")

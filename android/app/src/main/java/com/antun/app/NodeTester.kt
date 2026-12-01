@@ -60,6 +60,7 @@ object NodeTester {
     @Volatile private var list: List<Node> = emptyList()
     @Volatile private var coreUp = false
     @Volatile private var sessionDir: File? = null
+    @Volatile private var homeDir: File? = null
 
     /**
      * 测速内核是否正被本模块占用。
@@ -81,6 +82,8 @@ object NodeTester {
      */
     fun start(activity: MainActivity, nodes: JSONArray): JSONObject {
         stop()
+        // 记下应用目录：stop() 时没有 activity 可用，但要做 core.log 脱敏
+        homeDir = activity.filesDir
 
         val parsed = ArrayList<Node>(nodes.length())
         for (i in 0 until nodes.length()) {
@@ -210,6 +213,8 @@ object NodeTester {
         coreUp = false
         sessionDir?.let { runCatching { it.deleteRecursively() } }
         sessionDir = null
+        // 测速内核也会往 core.log 写东西（节点地址、握手报错），停完统一脱敏
+        homeDir?.let { Redact.sanitizeCoreLog(File(it, "antun/core.log")) }
     }
 
     // ── 内核会话 ────────────────────────────────────────────────
@@ -347,7 +352,7 @@ object NodeTester {
                     }
                 }
             } catch (t: Throwable) {
-                Log.d(TAG, "speed $url via $port: ${t.javaClass.simpleName}")
+                Log.d(TAG, "speed ${Redact.url(url)} via $port: ${t.javaClass.simpleName}")
             } finally {
                 runCatching { conn?.disconnect() }
             }
