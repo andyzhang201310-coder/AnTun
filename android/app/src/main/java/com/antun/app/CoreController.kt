@@ -72,6 +72,9 @@ object CoreController {
             val conn = URL("http://127.0.0.1:$port/version").openConnection() as HttpURLConnection
             conn.connectTimeout = 600
             conn.readTimeout = 600
+            // 内核配了 secret，不带口令会拿到 401，不能当成「正在运行」
+            val secret = ApiAuth.current(ctx)
+            if (secret.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $secret")
             val code = conn.responseCode
             conn.disconnect()
             code == 200

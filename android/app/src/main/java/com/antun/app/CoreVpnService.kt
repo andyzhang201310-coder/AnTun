@@ -95,7 +95,7 @@ class CoreVpnService : VpnService() {
 
         // 先把配置渲染一遍（fd 用占位值）：配置有问题应当在建 TUN 之前就失败，
         // 避免白弹一次授权、白建一条隧道。
-        CoreConfig.render(req, 1)
+        CoreConfig.render(req, 1, "preflight")
 
         val builder = Builder()
             .setSession("AnTun")
@@ -127,16 +127,26 @@ class CoreVpnService : VpnService() {
         runCatching { NativeCore.setLog("$home/antun/core.log") }
             .onFailure { Log.w(TAG, "内核日志重定向失败", it) }
 
+        // 控制口令：每次连接重新生成，写进配置的同时留在进程内给 CoreRest 用。
+        // 不带口令的 /connections、/proxies 请求会被内核直接 401。
+        val apiSecret = ApiAuth.newSecret()
+        ApiAuth.store(this, apiSecret)
+        CoreRest.secret = apiSecret
+
         val cfg = File(filesDir, "antun/config.yaml").apply { parentFile?.mkdirs() }
-        cfg.writeText(CoreConfig.render(req, fd))
+        cfg.writeText(CoreConfig.render(req, fd, apiSecret))
 
         Log.i(TAG, "starting core: api=$apiPort fd=$fd mtu=$mtu")
         if (NativeCore.start(cfg.absolutePath) != 0) {
-            // 内核没接管，fd 还归我们：收回来关掉，别泄漏
+            // 内核没接管，配置里的凭据没必要留着；fd 还归我们，收回来关掉别泄漏
+            runCatching { cfg.delete() }
             runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
             tunFd = -1
             throw IllegalStateException("内核启动失败：${NativeCore.lastError()}")
         }
+        // 配置里含 WARP 私钥与订阅节点凭据：内核已同步读完并建好监听，立即删除，
+        // 不让它长期躺在 filesDir 里。启动失败分支与 stopCore() 也会补删。
+        runCatching { if (cfg.exists() && !cfg.delete()) Log.w(TAG, "配置删除失败：${cfg.absolutePath}") }
         // 内核已接管：把 fd 号登记给 Go 侧，停止时它会核实内核是否真的释放了这条 TUN
         runCatching { NativeCore.setTunFd(fd) }
             .onFailure { Log.w(TAG, "登记 TUN fd 失败", it) }
@@ -144,7 +154,7 @@ class CoreVpnService : VpnService() {
         isRunning = true
 
         // 内核"启动了"不等于"隧道通了"：必须真的从隧道里出去一次
-        if (!awaitController(apiPort, timeoutMs)) {
+        if (!awaitController(apiPort, timeoutMs, apiSecret)) {
             throw IllegalStateException("内核已启动但 REST 未就绪（$apiPort）")
         }
         val probe = traceThroughTunnel()
@@ -172,7 +182,7 @@ class CoreVpnService : VpnService() {
         )
     }
 
-    /** 轮询 /version，确认 mihomo 的 REST 控制口真的活了 */    private fun awaitController(port: Int, timeoutMs: Long): Boolean {
+    /** 轮询 /version，确认 mihomo 的 REST 控制口真的活了 */    private fun awaitController(port: Int, timeoutMs: Long, apiSecret: String): Boolean {
         val started = System.currentTimeMillis()
         val deadline = started + timeoutMs
         var lastLog = 0L
@@ -182,6 +192,7 @@ class CoreVpnService : VpnService() {
                 val conn = URL("http://127.0.0.1:$port/version").openConnection() as HttpURLConnection
                 conn.connectTimeout = 1000
                 conn.readTimeout = 1000
+                conn.setRequestProperty("Authorization", "Bearer $apiSecret")
                 if (conn.responseCode == 200) {
                     conn.inputStream.close()
                     Log.i(TAG, "REST ready after ${System.currentTimeMillis() - started}ms")
@@ -283,6 +294,11 @@ class CoreVpnService : VpnService() {
         // 顺序很重要：先让内核关掉 TUN（fd 归它所有），再收尾。
         // 这里**不要**再 close(fd)：内核已经关过，重复关会误关别的 fd。
         runCatching { if (NativeCore.available) NativeCore.stop() }
+        // 口令随会话作废：内核已停，旧口令不应继续留在偏好设置里
+        CoreRest.secret = ""
+        ApiAuth.clear(this)
+        // 配置若因异常残留在磁盘上，这里补删一次（正常路径启动成功时已删）
+        runCatching { File(filesDir, "antun/config.yaml").delete() }
         tunFd = -1
         worker?.interrupt()
         worker = null

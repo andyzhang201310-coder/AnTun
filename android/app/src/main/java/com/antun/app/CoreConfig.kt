@@ -19,7 +19,7 @@ object CoreConfig {
 
     class Unsupported(message: String) : RuntimeException(message)
 
-    fun render(req: JSONObject, tunFd: Int): String {
+    fun render(req: JSONObject, tunFd: Int, apiSecret: String): String {
         val protocol = req.optString("protocol", "wg").lowercase()
         if (protocol != "wg" && protocol != "awg") {
             throw Unsupported("Android 版暂不支持协议「$protocol」，当前仅支持 WireGuard / AWG")
@@ -65,6 +65,7 @@ object CoreConfig {
             appendLine("log-level: info")
             appendLine("ipv6: $ipv6")
             appendLine("external-controller: 127.0.0.1:$apiPort")
+            appendLine("secret: \"$apiSecret\"")
             appendLine()
             appendLine("proxies:")
             // 节点作为 WARP 的前置时排在前面：dialer-proxy 允许前向引用，但把被依赖的放前面更好读

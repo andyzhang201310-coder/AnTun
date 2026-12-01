@@ -40,6 +40,29 @@ pub struct CoreState {
     /// 取消标志：点「取消连接」时置真。连接链路的每个阻塞点在下一轮轮询里
     /// 看到它就以「已取消」退出，而不是硬等 Psiphon 重试与出口探测跑完。
     cancel: AtomicBool,
+    /// 内核 REST 控制口令（每次连接重新生成，停止后清空）。
+    ///
+    /// 此前 `external-controller` 是裸端口：本机任意进程都能读全部连接元数据、
+    /// 切节点、改配置。加上 secret 后，未带口令的请求由内核直接回 401。
+    /// 口令只在本进程与内核之间流转，不写前端 localStorage、不进日志。
+    api_secret: Mutex<String>,
+}
+
+/// 生成 16 字节随机控制口令（hex）。
+///
+/// 用系统 CSPRNG（getrandom），不用时间戳/进程号拼凑：后者可被同机进程猜中，
+/// 等于没加口令。失败时退化为一个尽量随机的值，仍比空口令强。
+pub(crate) fn gen_api_secret() -> String {
+    let mut buf = [0u8; 16];
+    if getrandom::getrandom(&mut buf).is_err() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seed = format!("{}-{}-{}", nanos, std::process::id(), buf[0]);
+        return seed.bytes().map(|b| format!("{:02x}", b)).collect();
+    }
+    buf.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
 /// 取消信号：连接链路（含 Psiphon 子模块）统一读这一个标志。
@@ -951,9 +974,14 @@ fn render_config(
     psiphon_socks_port: Option<u16>,
     capture_mode: &str,
     ad_block: bool,
+    api_secret: &str,
 ) -> String {
     let effective_mtu = if mtu > 0 { mtu } else { 1280 };
     let allow_lan_str = if allow_lan { "true" } else { "false" };
+    // 局域网共享必须真的监听对外地址：此前 allow-lan 写 true、bind-address 却固定
+    // 127.0.0.1，内核只绑回环，别的设备根本连不上（开关等于摆设）。
+    // 注意不能用 "*"：YAML 里 '*' 是别名标记，内核会直接报解析错误。
+    let bind_addr = if allow_lan { "0.0.0.0" } else { "127.0.0.1" };
     let ipv6 = ip_family != "v4";
     let dns_block = render_dns(dns_mode, dns_custom, dns_guard, ipv6);
     let dns_rules = if dns_block.is_empty() {
@@ -1067,12 +1095,13 @@ fn render_config(
     format!(
         r#"# AnTun 自动生成的配置（请勿手动修改）· protocol={protocol}
 mixed-port: {port}
-bind-address: 127.0.0.1
+bind-address: {bind_addr}
 allow-lan: {allow_lan_str}
 mode: rule
 log-level: info
 ipv6: {ipv6}
 external-controller: 127.0.0.1:{api_port}
+secret: "{api_secret}"
 tcp-concurrent: true
 unified-delay: true
 # 首页「连接设备」要显示是哪个应用在走 VPN：进程信息只在这项打开后才随
@@ -1102,6 +1131,8 @@ rules:
         port = port,
         api_port = api_port,
         ipv6 = ipv6,
+        bind_addr = bind_addr,
+        api_secret = api_secret,
         dns_block = dns_block,
         dns_rules = dns_rules,
         proxies = proxies,
@@ -1130,6 +1161,10 @@ pub fn core_cancel_connect(app: AppHandle) {
 #[tauri::command]
 pub fn core_stop(app: AppHandle, state: tauri::State<'_, CoreState>) -> Result<(), String> {
     stop_child(state.inner());
+    // 口令随会话失效：停止后即便旧端口被别的进程复用，旧口令也不再对应任何东西
+    if let Ok(mut guard) = state.api_secret.lock() {
+        guard.clear();
+    }
     // Psiphon 出口和核心同生命周期：断开连接必须一并结束，否则它会继续占着端口和网络
     crate::psiphon::stop(&app);
     let _ = restore_system_proxy(&app);
@@ -1168,7 +1203,7 @@ pub struct CoreTraffic {
 /// curl 会一直等到 2 秒超时才退出；而同步的 `#[tauri::command]` 跑在主线程上，
 /// 于是连接后每秒都把窗口消息循环堵住约 2 秒 —— 表现就是点菜单、拖动窗口明显卡顿。
 /// 改成直连 127.0.0.1 读一行就返回，通常 1～5ms。
-fn read_traffic_line(api_port: u16) -> Result<String, String> {
+fn read_traffic_line(api_port: u16, secret: &str) -> Result<String, String> {
     use std::io::{BufRead, BufReader, Write as IoWrite};
     use std::net::{SocketAddr, TcpStream};
 
@@ -1177,9 +1212,11 @@ fn read_traffic_line(api_port: u16) -> Result<String, String> {
         .map_err(|_| "核心流量接口不可用".to_string())?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
+    // 内核配了 secret 后，不带 Authorization 会直接 401（响应体是空对象），
+    // 表现为速率恒为 0 —— 必须在这里带上与配置一致的 Bearer 口令。
     let req = format!(
-        "GET /traffic HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
-        api_port
+        "GET /traffic HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
+        api_port, secret
     );
     stream
         .write_all(req.as_bytes())
@@ -1216,10 +1253,17 @@ fn read_traffic_line(api_port: u16) -> Result<String, String> {
 /// 命令本身是 async 且把阻塞 IO 放进 spawn_blocking：
 /// 绝不能让它在主线程上等网络，否则连接期间窗口会周期性卡死。
 #[tauri::command]
-pub async fn core_traffic(api_port: u16) -> Result<CoreTraffic, String> {
-    let line = tauri::async_runtime::spawn_blocking(move || read_traffic_line(api_port))
-        .await
-        .map_err(|e| format!("读取流量失败: {}", e))??;
+pub async fn core_traffic(app: AppHandle, api_port: u16) -> Result<CoreTraffic, String> {
+    let secret = app
+        .state::<CoreState>()
+        .api_secret
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let line =
+        tauri::async_runtime::spawn_blocking(move || read_traffic_line(api_port, &secret))
+            .await
+            .map_err(|e| format!("读取流量失败: {}", e))??;
     let value: serde_json::Value =
         serde_json::from_str(&line).map_err(|e| format!("流量数据解析失败: {}", e))?;
     Ok(CoreTraffic {
@@ -1283,7 +1327,7 @@ fn read_full<R: std::io::Read>(reader: &mut R, buf: &mut [u8]) -> usize {
 /// 与 `/traffic`（NDJSON 长流，读一行就够）不同，`/connections` 是一次性完整对象：
 /// Go 的 http 服务在没有 Content-Length 时用 chunked 编码，若直接 read_to_end，
 /// 块长度行会混进正文让 serde 解析失败；所以这里按响应头分别处理两种编码。
-fn read_api_json(api_port: u16, path: &str) -> Result<String, String> {
+fn read_api_json(api_port: u16, path: &str, secret: &str) -> Result<String, String> {
     use std::io::{BufRead, BufReader, Read, Write as IoWrite};
     use std::net::{SocketAddr, TcpStream};
 
@@ -1293,8 +1337,8 @@ fn read_api_json(api_port: u16, path: &str) -> Result<String, String> {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(2500)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
     let req = format!(
-        "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
-        path, api_port
+        "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
+        path, api_port, secret
     );
     stream
         .write_all(req.as_bytes())
@@ -1369,10 +1413,18 @@ fn read_api_json(api_port: u16, path: &str) -> Result<String, String> {
 /// 和 core_traffic 一样是 async + spawn_blocking：这条请求要等核心把整个
 /// 连接数组写完，放主线程会周期性卡住窗口。
 #[tauri::command]
-pub async fn core_connections(api_port: u16) -> Result<CoreConns, String> {
-    let body = tauri::async_runtime::spawn_blocking(move || read_api_json(api_port, "/connections"))
-        .await
-        .map_err(|e| format!("读取连接失败: {}", e))??;
+pub async fn core_connections(app: AppHandle, api_port: u16) -> Result<CoreConns, String> {
+    let secret = app
+        .state::<CoreState>()
+        .api_secret
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let body = tauri::async_runtime::spawn_blocking(move || {
+        read_api_json(api_port, "/connections", &secret)
+    })
+    .await
+    .map_err(|e| format!("读取连接失败: {}", e))??;
     let value: serde_json::Value =
         serde_json::from_str(&body).map_err(|e| format!("连接数据解析失败: {}", e))?;
 
@@ -1725,6 +1777,12 @@ fn attempt_connect(
     ensure_bundled_extras(app);
 
     // 3. 写配置
+    // 控制口令：每次连接重新生成。写在配置里交给内核，同时留在进程内供
+    // core_traffic / core_connections 带上，未授权请求一律被内核回 401。
+    let api_secret = gen_api_secret();
+    if let Ok(mut guard) = state.api_secret.lock() {
+        *guard = api_secret.clone();
+    }
     let cfg = render_config(
         cred,
         &a.protocol,
@@ -1742,6 +1800,7 @@ fn attempt_connect(
         psiphon_port,
         &a.capture_mode,
         a.ad_block,
+        &api_secret,
     );
     let cfg_path = config_path(app)?;
     std::fs::write(&cfg_path, &cfg).map_err(|e| format!("写配置: {}", e))?;
@@ -1753,12 +1812,14 @@ fn attempt_connect(
     {
         let err_text = String::from_utf8_lossy(&check.stderr);
         if err_text.contains("failed") || err_text.contains("error") {
+            let _ = std::fs::remove_file(&cfg_path);
             return Err(format!("核心配置校验失败：{}", err_text.trim()));
         }
     }
 
     // 5. 启动核心
     if is_cancelled(app) {
+        let _ = std::fs::remove_file(&cfg_path);
         return Err(CANCELLED.into());
     }
     // 内核的 stdout/stderr 落到 core.log：配置非法、端口占用、节点握手失败
@@ -1782,7 +1843,17 @@ fn attempt_connect(
             cmd.stdout(Stdio::null()).stderr(Stdio::null());
         }
     }
-    let child = cmd.spawn().map_err(|e| format!("启动核心: {}", e))?;
+    let child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            // 启动失败也要把含凭据的配置删掉，别留在 app data 里
+            let _ = std::fs::remove_file(&cfg_path);
+            if let Ok(mut guard) = state.api_secret.lock() {
+                guard.clear();
+            }
+            return Err(format!("启动核心: {}", e));
+        }
+    };
     // 核心进程加入 Job：主程序异常退出时由系统一并结束，避免残留占用端口
     let job = bind_child_to_job(&child);
     if let Ok(mut guard) = state.job.lock() {
@@ -1790,6 +1861,17 @@ fn attempt_connect(
     }
     if let Ok(mut guard) = state.child.lock() {
         *guard = Some(child);
+    }
+
+    // 配置里含节点 UUID / 密码 / REALITY 公钥，属凭据级材料，不该长期留在磁盘。
+    // mihomo 启动时同步解析配置并建监听；这里延迟 1.5 秒删除（慢磁盘也够），
+    // 后续失败路径会再删一次，删除是幂等的。
+    {
+        let path = cfg_path.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            let _ = std::fs::remove_file(&path);
+        });
     }
 
     // 5.5 TUN 模式：等虚拟网卡真的建起来再进入出口探测。
@@ -2269,6 +2351,7 @@ mod tests {
             None,
             capture,
             ad_block,
+            "test-secret",
         )
     }
 
@@ -2408,7 +2491,7 @@ mod tests {
         });
 
         let t0 = std::time::Instant::now();
-        let line = read_traffic_line(port).expect("应读到第一行 JSON");
+        let line = read_traffic_line(port, "test").expect("应读到第一行 JSON");
         let elapsed = t0.elapsed();
         assert!(line.starts_with('{'), "line={line}");
         assert!(line.contains("\"up\""));

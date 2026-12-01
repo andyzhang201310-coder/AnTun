@@ -34,6 +34,9 @@ object WarpProbe {
 
     private const val TAG = "AnTunWarpProbe"
 
+    /** 本轮探测内核的 REST 口令（临时内核也不该对全机开放控制面）。 */
+    @Volatile private var apiSecret: String = ""
+
     /**
      * 探测目标：204 端点，成功判定只看状态码，不下载任何内容。
      *
@@ -111,8 +114,10 @@ object WarpProbe {
             dir.deleteRecursively()
             dir.mkdirs()
         }
+        val secret = ApiAuth.newSecret()
+        apiSecret = secret
         val cfg = File(dir, "config.yaml")
-        cfg.writeText(renderConfig(priv, peer, v4, hosts, port, apiPort, mtu))
+        cfg.writeText(renderConfig(priv, peer, v4, hosts, port, apiPort, mtu, secret))
 
         val home = activity.filesDir.absolutePath
         NativeCore.init(home)
@@ -133,6 +138,8 @@ object WarpProbe {
             runCatching { dir.deleteRecursively() }
             throw IllegalStateException("探测内核拒绝配置：${err.ifEmpty { "未知原因" }}")
         }
+        // 内核已同步读完配置，凭据文件立刻删掉（目录里只剩缓存）
+        runCatching { cfg.delete() }
 
         try {
             if (!awaitApi(apiPort, 10_000)) {
@@ -148,6 +155,7 @@ object WarpProbe {
         } finally {
             // 一定要收干净：残留的探测内核会让下一次连接直接失败
             busy = false
+            apiSecret = ""
             runCatching { NativeCore.stop() }
             runCatching { dir.deleteRecursively() }
         }
@@ -193,6 +201,7 @@ object WarpProbe {
         conn.connectTimeout = 3000
         conn.readTimeout = (TIMEOUT_MS / 1000 + 9) * 1000
         conn.setRequestProperty("Accept", "application/json")
+        if (apiSecret.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $apiSecret")
         val body = try {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
@@ -228,6 +237,7 @@ object WarpProbe {
         port: Int,
         apiPort: Int,
         mtu: Int,
+        secret: String,
     ): String = buildString {
         append("# AnTun 端点探测专用配置（临时文件，探测结束即删）\n")
         append("mode: rule\n")
@@ -236,6 +246,7 @@ object WarpProbe {
         // 内核把完整握手往返计入延迟，与用户体感一致（桌面端同样开启）
         append("unified-delay: true\n")
         append("external-controller: 127.0.0.1:").append(apiPort).append('\n')
+        append("secret: \"").append(secret).append("\"\n")
         append("proxies:\n")
         hosts.forEachIndexed { idx, host ->
             append("  - name: \"P").append(idx).append("\"\n")
@@ -271,6 +282,7 @@ object WarpProbe {
         val conn = URL("http://127.0.0.1:$apiPort/version").openConnection() as HttpURLConnection
         conn.connectTimeout = 800
         conn.readTimeout = 800
+        if (apiSecret.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $apiSecret")
         val code = conn.responseCode
         runCatching { conn.inputStream.close() }
         conn.disconnect()

@@ -228,7 +228,8 @@ object NodeTester {
             dir.mkdirs()
         }
         val cfg = File(dir, "config.yaml")
-        runCatching { cfg.writeText(renderConfig(nodes, freePort())) }
+        // 测速内核同样配控制口令：虽然本轮不读 REST，但外部进程能改测速配置没有道理
+        runCatching { cfg.writeText(renderConfig(nodes, freePort(), ApiAuth.newSecret())) }
             .onFailure {
                 Log.w(TAG, "写测速配置失败", it)
                 return false
@@ -247,6 +248,8 @@ object NodeTester {
             Log.w(TAG, "内核拒绝测速配置: ${runCatching { NativeCore.lastError() }.getOrNull()}")
             return false
         }
+        // 内核已同步读完配置，凭据文件立即删除（目录在 stop() 里整体清理）
+        runCatching { cfg.delete() }
         coreUp = true
 
         // 等入口监听：全部就绪即返回，最多 8 秒（节点多时 bind 会慢一点）
@@ -267,7 +270,7 @@ object NodeTester {
      *
      * 不写 dns 段：Android 上 8.8.8.8/1.1.1.1 未必可达，交给系统解析更稳。
      */
-    private fun renderConfig(nodes: List<Node>, apiPort: Int): String = buildString {
+    private fun renderConfig(nodes: List<Node>, apiPort: Int, secret: String): String = buildString {
         append("# AnTun 节点测速专用配置（临时文件，测速结束即删）\n")
         append("mode: rule\n")
         append("log-level: warning\n")
@@ -275,6 +278,7 @@ object NodeTester {
         append("unified-delay: true\n")
         append("tcp-concurrent: true\n")
         append("external-controller: 127.0.0.1:").append(apiPort).append('\n')
+        append("secret: \"").append(secret).append("\"\n")
         append("proxies:\n")
         nodes.forEachIndexed { idx, n -> append(renameProxy(n.config, idx)) }
         append("listeners:\n")

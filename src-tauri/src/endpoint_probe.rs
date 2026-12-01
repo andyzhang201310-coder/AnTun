@@ -49,7 +49,7 @@ fn port_ready(port: u16) -> bool {
 
 /// 回退路径的配置：每个端点一条 WireGuard 出站 + 一个 select 组。
 /// 组延迟由核心自己调度，不再为每个端点开本地入口、也不再用 N 个 curl。
-fn render_config(cred: &WarpCredential, hosts: &[(String, u16)], api_port: u16, mtu: u16) -> String {
+fn render_config(cred: &WarpCredential, hosts: &[(String, u16)], api_port: u16, mtu: u16, api_secret: &str) -> String {
     let mut proxies = String::new();
     let mut group = String::new();
     for (idx, (host, port)) in hosts.iter().enumerate() {
@@ -78,8 +78,9 @@ fn render_config(cred: &WarpCredential, hosts: &[(String, u16)], api_port: u16, 
         group.push_str(&format!("      - \"P{}\"\n", idx));
     }
     format!(
-        "# AnTun 端点探测专用配置（临时文件）\nmode: rule\nlog-level: warning\nipv6: false\nunified-delay: true\nexternal-controller: 127.0.0.1:{api}\n\ndns:\n  enable: true\n  ipv6: false\n  nameserver:\n    - 1.1.1.1\n    - 8.8.8.8\n  proxy-server-nameserver:\n    - 1.1.1.1\n    - 8.8.8.8\n\nproxies:\n{proxies}\nproxy-groups:\n  - name: PROBE\n    type: select\n    proxies:\n{group}\nrules:\n  - MATCH,DIRECT\n",
+        "# AnTun 端点探测专用配置（临时文件）\nmode: rule\nlog-level: warning\nipv6: false\nunified-delay: true\nexternal-controller: 127.0.0.1:{api}\nsecret: \"{secret}\"\n\ndns:\n  enable: true\n  ipv6: false\n  nameserver:\n    - 1.1.1.1\n    - 8.8.8.8\n  proxy-server-nameserver:\n    - 1.1.1.1\n    - 8.8.8.8\n\nproxies:\n{proxies}\nproxy-groups:\n  - name: PROBE\n    type: select\n    proxies:\n{group}\nrules:\n  - MATCH,DIRECT\n",
         api = api_port,
+        secret = api_secret,
         proxies = proxies,
         group = group,
     )
@@ -98,7 +99,7 @@ pub(crate) fn url_encode(raw: &str) -> String {
 }
 
 /// 一次组延迟调用：核心内部并发测完整组，返回 {代理名: 毫秒}。
-fn group_delay(api_port: u16, timeout_ms: u32) -> Result<HashMap<String, i64>, String> {
+fn group_delay(api_port: u16, secret: &str, timeout_ms: u32) -> Result<HashMap<String, i64>, String> {
     let url = format!(
         "http://127.0.0.1:{}/group/PROBE/delay?url={}&timeout={}",
         api_port,
@@ -108,7 +109,14 @@ fn group_delay(api_port: u16, timeout_ms: u32) -> Result<HashMap<String, i64>, S
     // 整组可能在最后一个代理的超时之后才返回，给足余量
     let max_time = (timeout_ms / 1000 + 15).to_string();
     let out = proxy_free_command("curl.exe")
-        .args(["-sS", "--max-time", &max_time, &url])
+        .args([
+            "-sS",
+            "--max-time",
+            &max_time,
+            "-H",
+            &format!("Authorization: Bearer {}", secret),
+            &url,
+        ])
         .output()
         .map_err(|e| format!("curl 启动失败: {}", e))?;
     if !out.status.success() {
@@ -137,7 +145,8 @@ fn group_probe_with_exe(
 
     let api_port = free_port().ok_or_else(|| "没有可用的本地端口".to_string())?;
     let items: Vec<(String, u16)> = hosts.iter().map(|h| (h.clone(), port)).collect();
-    let cfg = render_config(cred, &items, api_port, mtu);
+    let api_secret = crate::core::gen_api_secret();
+    let cfg = render_config(cred, &items, api_port, mtu, &api_secret);
     let cfg_path = dir.join("config.yaml");
     std::fs::write(&cfg_path, &cfg).map_err(|e| format!("写探测配置失败: {}", e))?;
 
@@ -168,7 +177,7 @@ fn group_probe_with_exe(
     let ready = port_ready(api_port);
 
     let mapped = if ready {
-        group_delay(api_port, GROUP_TIMEOUT_MS).map(|map| {
+        group_delay(api_port, &api_secret, GROUP_TIMEOUT_MS).map(|map| {
             hosts
                 .iter()
                 .enumerate()
@@ -310,7 +319,7 @@ mod tests {
             ("162.159.192.1".to_string(), 2408u16),
             ("162.159.193.7".to_string(), 2408u16),
         ];
-        let cfg = render_config(&cred(), &items, 39999, 1280);
+        let cfg = render_config(&cred(), &items, 39999, 1280, "t");
         assert!(cfg.contains("server: 162.159.192.1"));
         assert!(cfg.contains("server: 162.159.193.7"));
         assert_eq!(cfg.matches("type: wireguard").count(), 2);
@@ -326,7 +335,7 @@ mod tests {
     fn group_delay_fails_without_core() {
         // 没有核心监听：必须报错，而不是返回假的可用结果
         let port = free_port().unwrap_or(40009);
-        assert!(group_delay(port, 500).is_err());
+        assert!(group_delay(port, "t", 500).is_err());
     }
 
     #[test]

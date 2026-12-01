@@ -13,6 +13,16 @@ import java.net.URL
  */
 object CoreRest {
 
+    /**
+     * 当前内核 REST 口令。
+     *
+     * mihomo 配置里带 `secret` 后，`/traffic`、`/connections` 等接口都要求
+     * `Authorization: Bearer <secret>`；不带会被回 401，Kotlin 侧表现为
+     * 速率恒 0、连接列表永远为空。启动时由 CoreVpnService 设置，停止时清空。
+     */
+    @Volatile
+    var secret: String = ""
+
     data class Exit(val ip: String, val country: String, val colo: String, val latency: Long)
 
     fun get(apiPort: Int, path: String, timeoutMs: Int = 1500): JSONObject? = runCatching {
@@ -25,6 +35,7 @@ object CoreRest {
         conn.connectTimeout = 1500
         conn.readTimeout = timeoutMs
         conn.setRequestProperty("Accept", "application/json")
+        if (secret.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $secret")
         return try {
             conn.inputStream.bufferedReader().use { it.readText() }
         } finally {
@@ -45,6 +56,7 @@ object CoreRest {
         // 首行要等内核下一次 1 秒节拍，给 3.5 秒余量
         conn.readTimeout = timeoutMs
         conn.setRequestProperty("Accept", "application/json")
+        if (secret.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $secret")
         return try {
             conn.inputStream.bufferedReader().use { it.readLine() }
         } finally {

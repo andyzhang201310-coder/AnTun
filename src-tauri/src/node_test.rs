@@ -63,6 +63,8 @@ struct TestSession {
     ids: Vec<String>,
     /// 核心 REST 端口（组延迟调用入口）
     api_port: u16,
+    /// 本轮测速内核的 REST 口令（每次启动随机生成，随会话销毁）
+    api_secret: String,
 }
 
 #[derive(Default)]
@@ -124,7 +126,7 @@ fn rename_node(cfg: &str, name: &str) -> String {
 ///   不再从外面套 8 路 curl；
 /// - dns 段是必需的：缺了它 mihomo 会用系统 DNS 解析 CDN 前置域名，
 ///   经常解析到不通的边缘地址，节点成片假超时。
-fn render_config(items: &[(SubNode, u16)], api_port: u16) -> String {
+fn render_config(items: &[(SubNode, u16)], api_port: u16, api_secret: &str) -> String {
     let mut proxies = String::new();
     let mut listeners = String::new();
     let mut group = String::new();
@@ -137,8 +139,9 @@ fn render_config(items: &[(SubNode, u16)], api_port: u16) -> String {
         group.push_str(&format!("      - \"N{}\"\n", idx));
     }
     format!(
-        "# AnTun 节点测速专用配置（临时文件）\nmode: rule\nlog-level: warning\nipv6: false\nunified-delay: true\ntcp-concurrent: true\nexternal-controller: 127.0.0.1:{api}\n\ndns:\n  enable: true\n  ipv6: false\n  use-hosts: false\n  nameserver:\n    - 8.8.8.8\n    - 1.1.1.1\n  proxy-server-nameserver:\n    - 8.8.8.8\n    - 1.1.1.1\n\nproxies:\n{proxies}\nlisteners:\n{listeners}\nproxy-groups:\n  - name: PROBE\n    type: select\n    proxies:\n{group}\nrules:\n  - MATCH,DIRECT\n",
+        "# AnTun 节点测速专用配置（临时文件）\nmode: rule\nlog-level: warning\nipv6: false\nunified-delay: true\ntcp-concurrent: true\nexternal-controller: 127.0.0.1:{api}\nsecret: \"{secret}\"\n\ndns:\n  enable: true\n  ipv6: false\n  use-hosts: false\n  nameserver:\n    - 8.8.8.8\n    - 1.1.1.1\n  proxy-server-nameserver:\n    - 8.8.8.8\n    - 1.1.1.1\n\nproxies:\n{proxies}\nlisteners:\n{listeners}\nproxy-groups:\n  - name: PROBE\n    type: select\n    proxies:\n{group}\nrules:\n  - MATCH,DIRECT\n",
         api = api_port,
+        secret = api_secret,
         proxies = proxies,
         listeners = listeners,
         group = group,
@@ -198,7 +201,7 @@ fn pick_valid(exe: &Path, dir: &Path, items: Vec<(SubNode, u16)>) -> Vec<(SubNod
     if items.is_empty() {
         return items;
     }
-    if config_ok(exe, dir, &render_config(&items, 39999)) {
+    if config_ok(exe, dir, &render_config(&items, 39999, "cfg-check")) {
         return items;
     }
     if items.len() == 1 {
@@ -213,7 +216,7 @@ fn pick_valid(exe: &Path, dir: &Path, items: Vec<(SubNode, u16)>) -> Vec<(SubNod
 
 /// 一次组延迟调用：`GET /group/PROBE/delay?url=…&timeout=5000`。
 /// 返回 {代理名: 毫秒}；没答上来的节点不在 map 里。
-fn group_delay(api_port: u16, timeout_ms: u32) -> Result<std::collections::HashMap<String, i64>, String> {
+fn group_delay(api_port: u16, secret: &str, timeout_ms: u32) -> Result<std::collections::HashMap<String, i64>, String> {
     let url = format!(
         "http://127.0.0.1:{}/group/PROBE/delay?url={}&timeout={}",
         api_port,
@@ -223,7 +226,14 @@ fn group_delay(api_port: u16, timeout_ms: u32) -> Result<std::collections::HashM
     // 整组结束时间晚于单个节点的超时，留足余量
     let max_time = (timeout_ms / 1000 + 20).to_string();
     let out = proxy_free_command("curl.exe")
-        .args(["-sS", "--max-time", &max_time, &url])
+        .args([
+            "-sS",
+            "--max-time",
+            &max_time,
+            "-H",
+            &format!("Authorization: Bearer {}", secret),
+            &url,
+        ])
         .output()
         .map_err(|e| format!("curl 启动失败: {}", e))?;
     if !out.status.success() {
@@ -351,7 +361,8 @@ pub async fn node_test_start(
     }
 
     let api_port = free_port().ok_or_else(|| "没有可用的本地端口".to_string())?;
-    let cfg = render_config(&valid, api_port);
+    let api_secret = crate::core::gen_api_secret();
+    let cfg = render_config(&valid, api_port, &api_secret);
     let cfg_path = base.join("config.yaml");
     std::fs::write(&cfg_path, &cfg).map_err(|e| format!("写测速配置失败: {}", e))?;
 
@@ -370,7 +381,7 @@ pub async fn node_test_start(
 
     let ports: Vec<(String, u16)> = valid.iter().map(|(n, p)| (n.id.clone(), *p)).collect();
     let ids: Vec<String> = valid.iter().map(|(n, _)| n.id.clone()).collect();
-    let session = TestSession { child, dir: base.clone(), ports, ids, api_port };
+    let session = TestSession { child, dir: base.clone(), ports, ids, api_port, api_secret };
 
     // 等待入口监听：全部就绪即返回，最多 12 秒
     let deadline = Instant::now() + Duration::from_secs(12);
@@ -413,17 +424,17 @@ pub async fn node_test_start(
 /// 和 Clash / Mihomo Party 的口径一致（不再把 DNS + TLS 折进去）。
 #[tauri::command]
 pub async fn node_test_delay(state: tauri::State<'_, NodeTestState>) -> Result<Vec<NodeStat>, String> {
-    let (api_port, ids) = {
+    let (api_port, api_secret, ids) = {
         let guard = state.0.lock().map_err(|e| e.to_string())?;
         match guard.as_ref() {
-            Some(s) => (s.api_port, s.ids.clone()),
+            Some(s) => (s.api_port, s.api_secret.clone(), s.ids.clone()),
             // 会话已被 node_test_stop 收走：用户点了「停止测速」。
             // 这里回空数组而不是 Err —— 停止是正常操作，不该在界面上报「测速失败」。
             None => return Ok(Vec::new()),
         }
     };
     // 整组延迟可能要十几秒，放阻塞线程池，避免占住 async 运行时
-    let map = tauri::async_runtime::spawn_blocking(move || group_delay(api_port, 5000))
+    let map = tauri::async_runtime::spawn_blocking(move || group_delay(api_port, &api_secret, 5000))
         .await
         .map_err(|e| format!("延迟测试任务失败: {}", e))??;
     Ok(ids
@@ -532,14 +543,14 @@ mod tests {
         let items = vec![(node("a", WG_CFG), 21041u16), (node("b", WG_CFG), 21042)];
         let kept = pick_valid(&exe, &dir, items);
         // 保留现场，便于失败时人工复核
-        let cfg = render_config(&[(node("a", WG_CFG), 21041u16)], 39998);
+        let cfg = render_config(&[(node("a", WG_CFG), 21041u16)], 39998, "t");
         std::fs::write(dir.join("debug-single.yaml"), cfg).unwrap();
         assert_eq!(kept.len(), 2, "valid nodes must pass core validation");
     }
 
     #[test]
     fn config_binds_each_node_to_its_own_listener() {
-        let cfg = render_config(&[(node("a", WG_CFG), 21001)], 29999);
+        let cfg = render_config(&[(node("a", WG_CFG), 21001)], 29999, "t");
         assert!(cfg.contains("port: 21001"));
         assert!(cfg.contains("proxy: \"N0\""));
         assert!(cfg.contains("external-controller: 127.0.0.1:29999"));
@@ -548,7 +559,7 @@ mod tests {
     #[test]
     fn config_exposes_probe_group_and_dns() {
         let items = vec![(node("a", WG_CFG), 21001u16), (node("b", WG_CFG), 21002)];
-        let cfg = render_config(&items, 29999);
+        let cfg = render_config(&items, 29999, "t");
         // 延迟测试走一次组调用，组里必须包含全部节点
         assert!(cfg.contains("proxy-groups:\n  - name: PROBE\n    type: select"));
         assert!(cfg.contains("      - \"N0\""));
@@ -564,6 +575,6 @@ mod tests {
     #[test]
     fn group_delay_fails_without_core() {
         let port = free_port().unwrap_or(40009);
-        assert!(group_delay(port, 300).is_err(), "没有核心时必须报错，不能返回空 map 冒充成功");
+        assert!(group_delay(port, "test", 300).is_err(), "没有核心时必须报错，不能返回空 map 冒充成功");
     }
 }
