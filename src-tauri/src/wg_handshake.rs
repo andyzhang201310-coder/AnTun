@@ -175,8 +175,7 @@ pub(crate) mod tests {
         let path = std::path::PathBuf::from(base)
             .join("com.antun.client")
             .join("warp-credential.json");
-        let raw = std::fs::read_to_string(path).ok()?;
-        serde_json::from_str(&raw).ok()
+        crate::vault::read_json(&path)
     }
 
     #[test]

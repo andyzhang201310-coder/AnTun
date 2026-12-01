@@ -87,6 +87,8 @@
     saveCredential: function (cred) { return call('saveCredential', { cred: cred }) },
     loadCredential: function () { return call('loadCredential') },
     credentialInfo: function () { return call('credentialInfo') },
+    /** localStorage 加密密钥（Base64 的 32 字节，由 AndroidKeyStore 保护） */
+    getStorageKey: function () { return call('getStorageKey') },
 
     // ── 核心连接链路 ──────────────────────────────────────────
     coreConnect: function (cred, protocol, port, apiPort, mtu, timeoutSec, allowLan, frontConfig, net, endpoint) {

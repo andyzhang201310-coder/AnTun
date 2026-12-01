@@ -477,13 +477,18 @@ export function SettingsPage() {
           title={t('credIdentity')}
           desc={credInfo ? `${credInfo.endpoint} · ${credInfo.addressV4}` : undefined}
           control={
-            credInfo?.unique ? (
-              <span className="badge badge-green"><ShieldCheck size={12} />{t('credUnique')}</span>
-            ) : (
-              <span className="badge badge-orange">
-                <AlertCircle size={12} />{t(isAndroid ? 'credUnregistered' : 'credShared')}
-              </span>
-            )
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+              {credInfo?.unique ? (
+                <span className="badge badge-green"><ShieldCheck size={12} />{t('credUnique')}</span>
+              ) : (
+                <span className="badge badge-orange">
+                  <AlertCircle size={12} />{t(isAndroid ? 'credUnregistered' : 'credShared')}
+                </span>
+              )}
+              {credInfo?.encrypted && (
+                <span className="badge badge-green"><Lock size={12} />{t('credEncrypted')}</span>
+              )}
+            </div>
           }
         />
         {/* 自动注册失败时把原因摆出来：只显示「未配置」用户没法判断是没网还是被墙 */}

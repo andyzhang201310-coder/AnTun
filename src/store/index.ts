@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { persist, createJSONStorage } from 'zustand/middleware'
 import type { StateStorage } from 'zustand/middleware'
+import { isSealed, openText, sealText } from '../lib/secureStorage'
 import type {
   Settings, ConnState, Endpoint, Rule, LogEntry, HistoryStep,
   LatencyPoint, PageId, Lang, Theme, Platform, Subscription, SubNode, NodeStat, SavedNode, ConnEntry,
@@ -181,24 +182,44 @@ interface AppStore {
  * zustand persist 默认每次 set 都同步 JSON.stringify + 写 localStorage。
  * 节点多时，一次切换页面（page 也持久化）就会卡主线程几百毫秒，
  * 连接后的流量刷新更是每秒写一次。这里改成 500ms 合并写入。
+ *
+ * 1.9.17 起落盘前先 AES-GCM 加密（见 lib/secureStorage.ts）：存档里有订阅地址、
+ * 节点分享链接（含 UUID）和收藏节点，不该以明文躺在 WebView 的本地存储里。
+ * 加密是异步的，所以写入走一条串行 Promise 链，保证后写的值不会被先写的覆盖。
  */
 const pendingWrites = new Map<string, string>()
 let flushTimer: number | null = null
+let writeChain: Promise<void> = Promise.resolve()
+
+/** 把一条明文存档加密后写入 localStorage（串行，避免乱序覆盖） */
+function enqueueWrite(name: string, value: string) {
+  writeChain = writeChain.then(async () => {
+    const sealed = await sealText(value)
+    try { localStorage.setItem(name, sealed) } catch { /* 存储已满时忽略，避免阻塞 UI */ }
+  })
+}
 
 export function flushPersist() {
   if (flushTimer !== null) {
     window.clearTimeout(flushTimer)
     flushTimer = null
   }
-  for (const [name, value] of pendingWrites) {
-    try { localStorage.setItem(name, value) } catch { /* 存储已满时忽略，避免阻塞 UI */ }
-  }
+  if (pendingWrites.size === 0) return
+  for (const [name, value] of pendingWrites) enqueueWrite(name, value)
   pendingWrites.clear()
 }
 
 const persistStorage: StateStorage = {
   getItem: (name) => {
-    try { return localStorage.getItem(name) } catch { return null }
+    let raw: string | null
+    try { raw = localStorage.getItem(name) } catch { return null }
+    if (raw == null) return null
+    if (!isSealed(raw)) {
+      // 老版本存下的明文：本次照常使用，同时升级成密文
+      enqueueWrite(name, raw)
+      return raw
+    }
+    return openText(raw)
   },
   setItem: (name, value) => {
     pendingWrites.set(name, value)

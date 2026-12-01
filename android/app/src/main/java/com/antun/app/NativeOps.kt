@@ -1,10 +1,12 @@
 package com.antun.app
 
 import android.content.Context
+import android.util.Base64
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.SecureRandom
 
 /**
  * 桥接方法表：把前端 window.AnTunDesktop 的每一个方法映射到 Android 实现。
@@ -108,7 +110,9 @@ object NativeOps {
         // ── WARP 凭证 ──────────────────────────────────────────
         "saveCredential" -> {
             val cred = a.optJSONObject("cred") ?: throw IllegalArgumentException("缺少凭证")
-            credFile(activity).apply { parentFile?.mkdirs() }.writeText(cred.toString())
+            if (!SecretStore.write(credFile(activity), cred.toString())) {
+                throw IllegalStateException("凭证加密保存失败")
+            }
             null
         }
 
@@ -116,22 +120,36 @@ object NativeOps {
         // 桌面端在 src-tauri/src/credential.rs 做同样的事：内置共享密钥多人共用时，
         // Cloudflare 会把所有安装视为同一台设备，可能互相顶掉。
         "loadCredential" -> {
-            val f = credFile(activity)
-            if (!f.exists() && NativeCore.available) {
-                val err = runCatching { NativeCore.registerWarp(f.absolutePath) }
+            var c = readCredential(activity)
+            if (c == null && NativeCore.available) {
+                // Go 侧只会写明文，所以写进临时文件，读完立刻加密转存并删除
+                val tmp = File(activity.filesDir, "antun/credential.register.json")
+                tmp.parentFile?.mkdirs()
+                val err = runCatching { NativeCore.registerWarp(tmp.absolutePath) }
                     .getOrElse { it.message ?: "注册异常" }
                 if (err.isNotEmpty()) Log.w(TAG, "WARP 自动注册失败：$err")
                 // 失败原因留在 prefs 里，设置页的 credentialInfo 会带出去：
                 // 否则用户只看到「未配置」，不知道是没网还是被墙了
                 prefs(activity).edit().putString(KEY_CRED_ERROR, err).apply()
+                val raw = runCatching { if (tmp.exists()) tmp.readText() else null }.getOrNull()
+                if (raw != null) {
+                    // Keystore 异常时退回明文暂存：宁可这台上少一层加密，也不能让用户连不上
+                    if (!SecretStore.write(credFile(activity), raw)) {
+                        Log.w(TAG, "Keystore 不可用，凭证退回明文存储")
+                        runCatching {
+                            legacyCredFile(activity).apply { parentFile?.mkdirs() }.writeText(raw)
+                        }
+                    }
+                    c = runCatching { JSONObject(raw) }.getOrNull()
+                }
+                tmp.delete()
             }
-            if (f.exists()) prefs(activity).edit().remove(KEY_CRED_ERROR).apply()
-            if (!f.exists()) null else runCatching { JSONObject(f.readText()) }.getOrNull()
+            if (c != null) prefs(activity).edit().remove(KEY_CRED_ERROR).apply()
+            c
         }
 
         "credentialInfo" -> {
-            val f = credFile(activity)
-            val c = if (f.exists()) runCatching { JSONObject(f.readText()) }.getOrNull() else null
+            val c = readCredential(activity)
             JSONObject().apply {
                 put("source", c?.optString("source").orEmpty().ifEmpty { if (c != null) "user" else "builtin" })
                 put("unique", !c?.optString("privateKey").isNullOrEmpty())
@@ -143,8 +161,19 @@ object NativeOps {
                 )
                 // 自动注册失败时把原因带出去（空串 = 没有错误）
                 put("error", if (c == null) prefs(activity).getString(KEY_CRED_ERROR, "").orEmpty() else "")
+                // 凭证文件是否真的以密文落盘（设置页展示 + 加固验收用）
+                put(
+                    "encrypted",
+                    runCatching { credFile(activity).readText().startsWith(SecretStore.MAGIC) }
+                        .getOrDefault(false),
+                )
             }
         }
+
+        // ── 前端本地存储密钥 ────────────────────────────────────
+        // 前端用 WebCrypto AES-GCM 加密 localStorage 里的订阅地址与节点链接；
+        // 密钥本身由 SecretStore（AndroidKeyStore）保护，见 storageKey()。
+        "getStorageKey" -> storageKey(activity)
 
         // ── 备份 ───────────────────────────────────────────────
         "backupExport" -> {
@@ -316,7 +345,48 @@ object NativeOps {
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
-    private fun credFile(ctx: Context) = File(ctx.filesDir, "antun/credential.json")
+    private fun credFile(ctx: Context) = File(ctx.filesDir, "antun/credential.enc")
+
+    /** 1.9.16 及更早版本留下的明文凭证文件 */
+    private fun legacyCredFile(ctx: Context) = File(ctx.filesDir, "antun/credential.json")
+
+    /**
+     * 前端 localStorage 的 AES 密钥（Base64 的 32 字节）。
+     *
+     * 密钥本身也不能明文躺在磁盘上，所以用 SecretStore 加密成 `storage.key`。
+     * 首次调用生成，之后固定：清了应用数据就等于换了密钥，旧的 localStorage 密文会解不开，
+     * 前端读不出来就退回默认设置（订阅需要重新导入），不会崩。
+     */
+    private fun storageKey(ctx: Context): String {
+        val f = File(ctx.filesDir, "antun/storage.key")
+        SecretStore.read(f)?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        SecretStore.write(f, encoded)
+        return encoded
+    }
+
+    /**
+     * 读取 WARP 凭证。
+     *
+     * 顺序：加密文件 → 老明文文件（读出来顺手迁移）→ null（上层触发自动注册）。
+     * 解密失败也返回 null：密钥在「清除数据/卸载」时会丢，此时重建身份比卡死更好。
+     */
+    private fun readCredential(ctx: Context): JSONObject? {
+        SecretStore.read(credFile(ctx))?.let { text ->
+            runCatching { JSONObject(text) }.getOrNull()?.let { return it }
+            Log.w(TAG, "凭证文件解析失败，按未配置处理")
+        }
+        val legacy = legacyCredFile(ctx)
+        if (legacy.exists()) {
+            val raw = runCatching { legacy.readText() }.getOrNull()
+            if (raw != null) {
+                if (SecretStore.write(credFile(ctx), raw)) legacy.delete()
+                return runCatching { JSONObject(raw) }.getOrNull()
+            }
+        }
+        return null
+    }
 
     private fun backupDir(ctx: Context) = File(ctx.filesDir, "antun/backups")
 }

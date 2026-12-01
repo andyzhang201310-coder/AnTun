@@ -68,9 +68,61 @@
 - 首页实时延迟 352 ms、实时速率 102 B/s / 640 B/s、累计 25.9 / 36.0 KB，数据在更新；
 - logcat 无「配置删除失败」告警。
 
-## 4. 尚未处理（P2 / P3）
+## 4. P2：凭据与本地存储加密（1.9.17）
 
-1. 凭据加密存储：桌面 DPAPI，安卓 Keystore AES-GCM；
-2. localStorage 里的订阅 URL / 分享链接加密（WebCrypto + 设备密钥）；
-3. 更新清单签名（minisign / cosign）与防回滚；
-4. 日志脱敏（`log-level: info` 会记录目标域名与出站地址，不含密码）。
+### 4.1 桌面：WARP 私钥 DPAPI 加密
+
+新增 `src-tauri/src/vault.rs`，统一处理"加密落盘"：
+
+- 密文格式 `ANTUN-ENC1:` + Base64(DPAPI blob)。密钥由 Windows 绑定当前登录用户，换用户或换机器解不开；
+- `read_text` 读到不带前缀的老明文时照常解析，并**顺手重写成密文**，升级用户无感；
+- 所有读写点改走 `vault`：`core::save_credential` / `core::load_credential`、
+  `credential_info`、`credential::ensure_identity_with`（含内置身份升级路径），
+  以及两个 `#[ignore]` 的真实网络测试。
+
+### 4.2 安卓：WARP 私钥 Keystore 加密
+
+新增 `SecretStore.kt`：AndroidKeyStore 里生成 AES-256（不可导出、与 App uid + 签名绑定），
+AES/GCM/NoPadding，IV 与密文拼接后 Base64，前缀同 `ANTUN-ENC1:`。
+
+- 凭证文件从 `credential.json` 改为 `credential.enc`，老文件读到后自动迁移并删除；
+- 首次注册仍由 Go 侧写明文，所以先写临时文件 `credential.register.json`，读完立即加密转存并删除；
+- 写加密文件失败（Keystore 异常）时退回明文暂存并打日志 —— 宁可少一层加密，也不让用户连不上；
+- `credentialInfo` 增加 `encrypted` 字段，设置页「凭证身份」旁显示「本地加密」徽章。
+
+### 4.3 前端：localStorage AES-GCM 加密
+
+新增 `src/lib/secureStorage.ts`，zustand persist 的 storage 层改成"写前加密、读后解密"：
+
+- 密钥也由原生保管：桌面 `storage_key` 命令（密钥文件走 DPAPI）、安卓 `getStorageKey` 桥接（走 SecretStore）；
+- 加密 AAD 无、IV 每次随机 12 字节，密文格式 `ENC1:<b64 iv>.<b64 ct+tag>`；
+- 覆盖内容：订阅地址、节点分享链接（含 UUID）、收藏节点、策略与统计；
+- 老明文存档读到后自动升级成密文；
+- 写入仍走 500ms 合并 + 串行 Promise 链，避免后写的值被先写的覆盖；
+- **降级**：没有 `crypto.subtle`、拿不到密钥、解密失败 —— 一律退回明文读写，
+  行为与升级前一致，绝不让应用因为"加密不可用"起不来。
+
+> 踩坑记录：ES 模块先执行完所有 import 再跑模块体，`initDesktopBridge()` 在 `main.tsx`
+> 模块体里，因此 zustand 在 import 阶段触发的那次读写拿不到桥接。首版把失败结果缓存进
+> `KEY_CACHE`，导致之后所有写入永久退回明文（界面正常、文件仍是明文，很难发现）。
+> 现在失败不缓存，并加 400ms 桥接等待。
+
+### 4.4 验收记录（2026-12-01，1.9.17，Windows release）
+
+| 检查项 | 结果 |
+|---|---|
+| `warp-credential.json` 内容 | 迁移前 `{"privateKey":"XIW83P3p...`，迁移后 `ANTUN-ENC1:AQAAANCMnd8BFdERjHoAw...`（DPAPI blob 头） |
+| 文件内是否还有私钥 | `grep privateKey` → 0 |
+| `storage-key.bin` | 已生成，同为 `ANTUN-ENC1:` 密文；`storage_key` 命令返回 44 字符 Base64（32 字节） |
+| localStorage `antun-prefs` | `ENC1:...`；切换页面后新值仍为密文且 IV 不同（每次随机） |
+| 存储目录明文扫描 | `vless://` / `subscriptionUrl` / `privateKey` 均 0 命中 |
+| 应用功能 | 订阅节点 51/92 可读（加密存档解密正常）；点击连接 16 秒内「已连接」；设置页显示「本机独享」「本地加密」 |
+| P1 回归 | 断开后 `config.yaml` 不存在 |
+
+> 残余风险：旧版本写进 leveldb 的明文是**逻辑删除**，物理数据块仍留在旧 `.ldb` 里，
+> 需 compaction 或「清除应用数据后重新导入」才会彻底消失。新写入的数据全部是密文。
+
+## 5. 仍未处理（P3）
+
+1. 更新清单签名（minisign / cosign）与防回滚；
+2. 日志脱敏（`log-level: info` 会记录目标域名与出站地址，不含密码）。

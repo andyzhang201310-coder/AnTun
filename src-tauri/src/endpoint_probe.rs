@@ -365,8 +365,8 @@ mod tests {
         let dir = std::path::PathBuf::from(base).join("com.antun.client");
         let exe = dir.join("mihomo.exe");
         assert!(exe.exists(), "未找到核心: {:?}", exe);
-        let raw = std::fs::read_to_string(dir.join("warp-credential.json")).expect("凭证文件缺失");
-        let cred: WarpCredential = serde_json::from_str(&raw).expect("凭证解析失败");
+        let cred: WarpCredential =
+            crate::vault::read_json(&dir.join("warp-credential.json")).expect("凭证文件缺失或解密失败");
         let hosts: Vec<String> = [
             "162.159.192.1",
             "162.159.193.1",

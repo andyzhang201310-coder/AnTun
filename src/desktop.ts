@@ -80,6 +80,8 @@ export interface CredentialInfo {
   addressV4: string
   addressV6: string
   endpoint: string
+  /** 凭证文件是否已加密落盘（桌面 DPAPI / 安卓 Keystore） */
+  encrypted?: boolean
   /** 自动注册失败的原始原因（Android 版会带；空串表示没有错误） */
   error?: string
 }
@@ -243,6 +245,8 @@ declare global {
       saveCredential: (cred: WarpCredential) => Promise<void>
       loadCredential: () => Promise<WarpCredential>
       credentialInfo: () => Promise<CredentialInfo>
+      /** localStorage 加密密钥（Base64 的 32 字节，原生侧用 DPAPI 保护） */
+      getStorageKey: () => Promise<string>
       probeStatus: (port: number, lite?: boolean) => Promise<CoreResult>
       probeEndpoints: (cred: WarpCredential, hosts: string[], port: number, mtu: number) => Promise<EndpointProbe[]>
       coreUpdateStatus: () => Promise<CoreUpdateStatus>
@@ -343,6 +347,7 @@ export function initDesktopBridge() {
     saveCredential: (cred) => invoke<void>('save_credential', { cred }),
     loadCredential: () => invoke<WarpCredential>('load_credential'),
     credentialInfo: () => invoke<CredentialInfo>('credential_info'),
+    getStorageKey: () => invoke<string>('storage_key'),
     probeStatus: (port, lite) => invoke<CoreResult>('probe_status', { port, lite: !!lite }),
     probeEndpoints: (cred, hosts, port, mtu) => invoke<EndpointProbe[]>('endpoint_probe', { cred, hosts, port, mtu }),
     coreUpdateStatus: () => invoke<CoreUpdateStatus>('core_update_status'),

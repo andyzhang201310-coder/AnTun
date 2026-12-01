@@ -1488,16 +1488,14 @@ pub async fn core_connections(app: AppHandle, api_port: u16) -> Result<CoreConns
     })
 }
 
-/// 保存 WARP 凭证
+/// 保存 WARP 凭证（DPAPI 加密落盘，见 `vault`）
 #[tauri::command]
 pub fn save_credential(app: AppHandle, cred: WarpCredential) -> Result<(), String> {
     let mut cred = cred;
     // 用户手动导入 = 自备身份，后续不会被自动注册覆盖
     cred.source = "user".into();
     let path = cred_path(&app)?;
-    std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-    std::fs::write(path, serde_json::to_string_pretty(&cred).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("保存凭证: {}", e))
+    crate::vault::write_json(&path, &cred).map_err(|e| format!("保存凭证: {}", e))
 }
 
 /// 内置默认凭证：来自公开 WARP 注册端点生成的免费账户，经本机实测可建立隧道。
@@ -1528,15 +1526,37 @@ pub(crate) fn builtin_credential() -> WarpCredential {
     fill_defaults(WarpCredential::default())
 }
 
+/// 前端 localStorage 的加密密钥（Base64 的 32 字节）。
+///
+/// 前端用 WebCrypto AES-GCM 把订阅地址、节点链接、收藏加密后再写 localStorage；
+/// 密钥本身不能明文落盘，这里用 DPAPI 保护后存 `storage-key.bin`。
+/// 首次调用生成，之后固定 —— 换机器/换用户解不开，属于预期行为（等同于本地数据不可迁移）。
+#[tauri::command]
+pub fn storage_key(app: AppHandle) -> Result<String, String> {
+    let path = app_dir(&app)?.join("storage-key.bin");
+    if let Some(existing) = crate::vault::read_text(&path) {
+        let trimmed = existing.trim().to_string();
+        if !trimmed.is_empty() {
+            return Ok(trimmed);
+        }
+    }
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).map_err(|e| format!("生成存储密钥失败: {}", e))?;
+    let encoded = {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        STANDARD.encode(bytes)
+    };
+    crate::vault::write_text(&path, &encoded).map_err(|e| format!("保存存储密钥: {}", e))?;
+    Ok(encoded)
+}
+
 /// 读取凭证：优先用户导入的，否则返回内置默认
 #[tauri::command]
 pub fn load_credential(app: AppHandle) -> Result<WarpCredential, String> {
     let path = cred_path(&app)?;
     if path.exists() {
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(cred) = serde_json::from_str::<WarpCredential>(&text) {
-                return Ok(fill_defaults(cred));
-            }
+        if let Some(cred) = crate::vault::read_json::<WarpCredential>(&path) {
+            return Ok(fill_defaults(cred));
         }
     }
     Ok(builtin_credential())

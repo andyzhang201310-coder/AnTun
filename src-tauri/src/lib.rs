@@ -10,6 +10,7 @@ mod node_test;
 mod psiphon;
 mod subscription;
 mod sync;
+mod vault;
 mod wg_handshake;
 
 use serde::Serialize;
@@ -141,6 +142,7 @@ pub fn run() {
             core::core_connections,
             core::save_credential,
             core::load_credential,
+            core::storage_key,
             core::probe_status,
             credential::credential_info,
             endpoint_probe::endpoint_probe,

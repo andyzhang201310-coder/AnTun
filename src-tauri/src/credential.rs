@@ -52,15 +52,15 @@ pub struct CredentialInfo {
     pub address_v4: String,
     pub address_v6: String,
     pub endpoint: String,
+    /// 凭证文件是否已加密落盘（DPAPI）
+    pub encrypted: bool,
 }
 
 /// 查询当前凭证身份（设置页用于显示"独享 / 共享"）
 #[tauri::command]
 pub fn credential_info(app: AppHandle) -> Result<CredentialInfo, String> {
     let path = cred_path(&app)?;
-    let cred = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|t| serde_json::from_str::<WarpCredential>(&t).ok())
+    let cred = crate::vault::read_json::<WarpCredential>(&path)
         .map(fill_defaults)
         .unwrap_or_else(crate::core::builtin_credential);
     let src = source_of(&cred).to_string();
@@ -70,6 +70,7 @@ pub fn credential_info(app: AppHandle) -> Result<CredentialInfo, String> {
         address_v4: cred.address_v4.clone(),
         address_v6: cred.address_v6.clone(),
         endpoint: format!("{}:{}", cred.endpoint_host, cred.endpoint_port),
+        encrypted: crate::vault::is_sealed_file(&path),
     })
 }
 
@@ -204,15 +205,9 @@ fn register_identity() -> Result<WarpCredential, String> {
     })
 }
 
+/// 凭证落盘统一走 `vault`（DPAPI 加密），私钥不以明文形式留在磁盘上
 fn write_cred(path: &Path, cred: &WarpCredential) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(
-        path,
-        serde_json::to_string_pretty(cred).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| format!("保存凭证: {}", e))
+    crate::vault::write_json(path, cred).map_err(|e| format!("保存凭证: {}", e))
 }
 
 /// 首次启动时确保本机有独享身份：
@@ -244,19 +239,17 @@ pub fn ensure_identity_with(
     path: &Path,
     register: impl FnOnce() -> Result<WarpCredential, String>,
 ) -> Result<String, String> {
-    if let Ok(text) = std::fs::read_to_string(path) {
-        if let Ok(mut cred) = serde_json::from_str::<WarpCredential>(&text) {
-            let src = source_of(&cred);
-            if src == "user" || src == "auto" {
-                if cred.source.is_empty() {
-                    cred.source = src.into();
-                    let _ = write_cred(path, &cred);
-                }
-                return Ok(src.into());
+    if let Some(mut cred) = crate::vault::read_json::<WarpCredential>(path) {
+        let src = source_of(&cred);
+        if src == "user" || src == "auto" {
+            if cred.source.is_empty() {
+                cred.source = src.into();
+                let _ = write_cred(path, &cred);
             }
-            // 内置密钥：备份后升级为本机独享身份
-            let _ = std::fs::rename(path, path.with_extension("json.builtin-backup"));
+            return Ok(src.into());
         }
+        // 内置密钥：备份后升级为本机独享身份
+        let _ = std::fs::rename(path, path.with_extension("json.builtin-backup"));
     }
 
     let cred = register()?;
@@ -321,8 +314,7 @@ mod tests {
         let src = ensure_identity_with(&path, || Ok(fake_cred("auto"))).unwrap();
         assert_eq!(src, "auto");
         assert!(path.exists());
-        let saved: WarpCredential =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let saved = crate::vault::read_json::<WarpCredential>(&path).unwrap();
         assert_eq!(saved.source, "auto");
     }
 
@@ -332,14 +324,13 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut builtin = fake_cred("");
         builtin.private_key = BUILTIN_OUTER_KEY.into();
-        std::fs::write(&path, serde_json::to_string(&builtin).unwrap()).unwrap();
+        crate::vault::write_json(&path, &builtin).unwrap();
 
         let src = ensure_identity_with(&path, || Ok(fake_cred("auto"))).unwrap();
         assert_eq!(src, "auto", "内置身份应被升级为本机独享");
         let backup = path.with_extension("json.builtin-backup");
         assert!(backup.exists(), "旧文件应备份，便于回滚");
-        let saved: WarpCredential =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let saved = crate::vault::read_json::<WarpCredential>(&path).unwrap();
         assert_ne!(saved.private_key, BUILTIN_OUTER_KEY);
     }
 
@@ -349,12 +340,11 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut user = fake_cred("user");
         user.private_key = "dXNlci1vd24ta2V5LTMyLWJ5dGVzLWxvbmchISE=".into();
-        std::fs::write(&path, serde_json::to_string(&user).unwrap()).unwrap();
+        crate::vault::write_json(&path, &user).unwrap();
 
         let src = ensure_identity_with(&path, || panic!("用户自备凭证时不应再注册")).unwrap();
         assert_eq!(src, "user");
-        let saved: WarpCredential =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let saved = crate::vault::read_json::<WarpCredential>(&path).unwrap();
         assert_eq!(saved.private_key, user.private_key);
     }
 
