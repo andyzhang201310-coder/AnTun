@@ -532,29 +532,37 @@ export function HomePage() {
                 否则名称和地址会各自抢占剩余的横向空间，看起来忽大忽小。 */}
             {subNode && (
               <div className="home-node-pick-active">
-                <span className="hnpa-main">
-                  <Star size={13} fill="var(--brand)" color="var(--brand)" />
-                  <Flag code={codeFromNode(subNode.name, subNode.server)} lang={settings.lang} size={15} />
-                  <span className="mono">{displayNodeName(subNode.name)}</span>
-                </span>
-                <span className="hnpa-tail">
-                  <span className="muted">{subNode.nodeType.toUpperCase()} · {subNode.server}:{subNode.port}{subStat && subStat.delay > 0 ? ` · ${subStat.delay}ms` : ''}</span>
-                </span>
-                {/* 按钮不放进 .hnpa-tail：电视上它要和名称同一行，
-                    协议串独占下一行整行，否则协议会被按钮挤成两行（「35ms」孤零零掉到第三行）。 */}
-                <button className="hnpa-act btn btn-ghost btn-sm" disabled={switching} onClick={() => void pinWarp(null)}>{t('switchToWarp')}</button>
+                <div className="hnpa-info">
+                  <span className="hnpa-main">
+                    <Star size={13} fill="var(--brand)" color="var(--brand)" />
+                    <Flag code={codeFromNode(subNode.name, subNode.server)} lang={settings.lang} size={15} />
+                    <span className="mono">{displayNodeName(subNode.name)}</span>
+                  </span>
+                  <span className="hnpa-tail">
+                    <span className="muted">{subNode.nodeType.toUpperCase()} · {subNode.server}:{subNode.port}{subStat && subStat.delay > 0 ? ` · ${subStat.delay}ms` : ''}</span>
+                  </span>
+                </div>
+                {/* 动作按钮单独一行、用分割线隔开：挤在名称同一行时，名称一长就把按钮顶到
+                    第二行，或者按钮把地址串压成两行（「183ms」孤零零掉下去）。 */}
+                <div className="hnpa-actions">
+                  <button className="btn btn-ghost btn-sm" disabled={switching} onClick={() => void pinWarp(null)}>{t('switchToWarp')}</button>
+                </div>
               </div>
             )}
             {!subNode && pinned && (
               <div className="home-node-pick-active">
-                <span className="hnpa-main">
-                  <Star size={13} fill="var(--brand)" color="var(--brand)" />
-                  <span className="mono">{pinned.host}:{pinned.port}</span>
-                </span>
-                <span className="hnpa-tail">
-                  <span className="muted">{pinned.latency > 0 ? `${pinned.latency}ms` : t('probeUntested')} · {pinned.protocol.toUpperCase()}</span>
-                </span>
-                <button className="hnpa-act btn btn-ghost btn-sm" onClick={() => store.pinEndpoint(null)}>{t('unlock')}</button>
+                <div className="hnpa-info">
+                  <span className="hnpa-main">
+                    <Star size={13} fill="var(--brand)" color="var(--brand)" />
+                    <span className="mono">{pinned.host}:{pinned.port}</span>
+                  </span>
+                  <span className="hnpa-tail">
+                    <span className="muted">{pinned.latency > 0 ? `${pinned.latency}ms` : t('probeUntested')} · {pinned.protocol.toUpperCase()}</span>
+                  </span>
+                </div>
+                <div className="hnpa-actions">
+                  <button className="btn btn-ghost btn-sm" onClick={() => store.pinEndpoint(null)}>{t('unlock')}</button>
+                </div>
               </div>
             )}
           </div>

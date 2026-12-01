@@ -654,7 +654,9 @@ export function SettingsPage() {
         <div className="card-desc" style={{ marginBottom: 12 }}>
           {isAndroid ? t('coreUpdateAndroid') : isDesk ? t('cardCoreUpdateDesc') : t('coreUpdateDesktopOnly')}
         </div>
-        {(['mihomo', 'psiphon'] as const).map((kind) => {
+        {/* 安卓只有 mihomo（libclash.so）一个内核，psiphon 从未打进 APK，
+            再列一行「未安装」只会让人以为漏装了组件 */}
+        {(isAndroid ? (['mihomo'] as const) : (['mihomo', 'psiphon'] as const)).map((kind) => {
           const component: CoreComponentStatus | undefined = coreStatus?.[kind]
           const updated = component?.updatedAt
             ? `${t('coreUpdatedAt')}: ${new Date(component.updatedAt * 1000).toLocaleString()}`
@@ -670,13 +672,23 @@ export function SettingsPage() {
                   <span className={`badge ${component?.installed ? 'badge-green' : 'badge-orange'}`}>
                     {component?.installed ? component.version : t('coreNotInstalled')}
                   </span>
-                  <button
-                    className="btn btn-outline btn-sm"
-                    disabled={!isDesk || isAndroid || coreBusy !== null || store.conn.connected || store.conn.connecting}
-                    onClick={() => updateCore(kind)}
-                  >
-                    <RefreshCw size={14} />{coreBusy === kind ? t('coreUpdating') : t('coreUpdateNow')}
-                  </button>
+                  {/* 安卓不摆「检查并更新」：内核 .so 装在系统只读目录，系统禁止从可写目录
+                      加载原生代码，本来就没有热更新通道。一个永远 disabled 的按钮在遥控器 /
+                      无障碍焦点链里会被直接跳过，看着像坏了 —— 换成真正能点的「检查应用更新」，
+                      跳到「关于」页走 APK 更新（在安卓上更新内核 = 更新应用）。 */}
+                  {isAndroid ? (
+                    <button className="btn btn-outline btn-sm" onClick={() => store.setPage('about')}>
+                      <Download size={14} />{t('checkAppUpdate')}
+                    </button>
+                  ) : (
+                    <button
+                      className="btn btn-outline btn-sm"
+                      disabled={!isDesk || coreBusy !== null || store.conn.connected || store.conn.connecting}
+                      onClick={() => updateCore(kind)}
+                    >
+                      <RefreshCw size={14} />{coreBusy === kind ? t('coreUpdating') : t('coreUpdateNow')}
+                    </button>
+                  )}
                 </div>
               }
             />

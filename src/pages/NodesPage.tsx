@@ -28,7 +28,7 @@ export function NodesPage() {
   return (
     <div className="page-wrap fade-in stack">
       <Card>
-        <div className="node-toolbar">
+        <div className="node-filter-bar">
           <div className="node-search">
             <Search size={16} className="muted" />
             <input

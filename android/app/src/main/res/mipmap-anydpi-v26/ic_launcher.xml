@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    自适应启动器图标（API 26+，本项目 minSdk=26，所以所有设备都走这条）。
+    前景图已经把字标缩到 108dp 画布的 62%，落在 72dp 安全区内，
+    任何厂商遮罩（圆 / 方 / 水滴）都不会裁到「A」和弧线。
+    电视端不使用主题图标（Android TV 不支持 monochrome），所以不给 monochrome 层。
+-->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@mipmap/ic_launcher_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+</adaptive-icon>
