@@ -1,0 +1,219 @@
+# 国内站点域名清单（DOMAIN-SUFFIX → DIRECT）
+#
+# 用途：「规则 → 代理模式 → 国内直连」命中这些域名时直接出局，不绕隧道。
+#
+# 为什么是内置静态清单，而不用 GEOSITE/GEOIP：
+#   本项目的核心是按需下载、离线可用。GEOSITE/GEOPIP 要额外下载 geosite.dat /
+#   geoip.metadb（几 MB，源站在 GitHub），墙内首次连接就拉不下来，内核会直接报
+#   “can't find geosite” 起不来 —— 规则页的开关就变成「一开就连不上」。
+#   清单写进安装包，核心启动即可用，没有额外网络依赖。
+#
+# 选词原则：
+#   - 只收「国内站点根域」。DOMAIN-SUFFIX 会连带匹配子域，写根域就够，别写 www。
+#   - 不收需要代理才能用的站（github.com / google.com / x.com / steamcommunity 等）。
+#   - 不收国际站的国内镜像（akamai / cloudflare 这类 CDN 根域），会把境外站误判直连。
+#   - apple.com 不收，只收 apple.com.cn；同理 microsoft.com 不收。
+#
+# 覆盖范围是主流站点与它们的静态资源域，长尾小站仍会走代理 —— 这是静态清单的
+# 固有上限。需要补的域名由用户在「自定义规则」里加 DOMAIN-SUFFIX ... DIRECT。
+
+# ── 搜索 / 门户 / 导航 ────────────────────────────────────────
+baidu.com
+bdimg.com
+bdstatic.com
+baidupcs.com
+hao123.com
+so.com
+360.cn
+360.com
+sogou.com
+chinaso.com
+# ── 腾讯系（qq.com 一并覆盖 weixin.qq.com / v.qq.com / mail.qq.com）──
+qq.com
+gtimg.com
+qpic.cn
+tencent.com
+tencent-cloud.com
+myqcloud.com
+qcloud.com
+tenpay.com
+wechat.com
+weiyun.com
+# ── 新浪 / 微博 ──────────────────────────────────────────────
+sina.com.cn
+sina.cn
+sinaimg.cn
+weibo.com
+weibo.cn
+# ── 网易系 ──────────────────────────────────────────────────
+163.com
+126.com
+126.net
+127.net
+netease.com
+netease.im
+lofter.com
+# ── 搜狐 / 凤凰 / 头条系 ─────────────────────────────────────
+sohu.com
+sohucs.com
+ifeng.com
+toutiao.com
+bytedance.com
+byteimg.com
+snssdk.com
+douyin.com
+douyincdn.com
+ixigua.com
+kuaishou.com
+kwimgs.com
+# ── 电商 / 支付 / 云 ─────────────────────────────────────────
+taobao.com
+tmall.com
+tbcdn.cn
+alicdn.com
+alipay.com
+alipayobjects.com
+alibaba.com
+1688.com
+aliyun.com
+aliyuncs.com
+alidns.com
+jd.com
+360buyimg.com
+jdcloud.com
+pinduoduo.com
+yangkeduo.com
+vip.com
+suning.com
+kaola.com
+youzan.com
+weidian.com
+mogujie.com
+xiaohongshu.com
+xhscdn.com
+# ── 本地生活 / 出行 / 房产 ───────────────────────────────────
+meituan.com
+meituan.net
+dianping.com
+ele.me
+elemecdn.com
+58.com
+ganji.com
+zhuanzhuan.com
+ke.com
+lianjia.com
+anjuke.com
+soufun.com
+fang.com
+ctrip.com
+qunar.com
+ly.com
+12306.cn
+didichuxing.com
+amap.com
+autohome.com.cn
+bitauto.com
+yiche.com
+kuaidi100.com
+# ── 视频 / 直播 ─────────────────────────────────────────────
+bilibili.com
+hdslb.com
+b23.tv
+iqiyi.com
+iqiyipic.com
+youku.com
+youkucdn.com
+mgtv.com
+mgtvcdn.com
+huya.com
+douyu.com
+yy.com
+acfun.cn
+le.com
+letv.com
+pptv.com
+zuidazy.com
+# ── 音乐 / 音频 / 阅读 ──────────────────────────────────────
+kugou.com
+kuwo.cn
+ximalaya.com
+qingting.fm
+lizhi.fm
+qidian.com
+hongxiu.com
+jjwxc.net
+zongheng.com
+# ── 社区 / 内容 / 技术 ──────────────────────────────────────
+zhihu.com
+zhimg.com
+douban.com
+doubanio.com
+jianshu.com
+csdn.net
+cnblogs.com
+oschina.net
+gitee.com
+juejin.cn
+segmentfault.com
+51cto.com
+iteye.com
+cnbeta.com
+ithome.com
+36kr.com
+huxiu.com
+tmtpost.com
+sspai.com
+gcores.com
+thepaper.cn
+jiemian.com
+yicai.com
+# ── 游戏（国内运营）──────────────────────────────────────────
+mihoyo.com
+yuanshen.com
+17173.com
+3dmgame.com
+ali213.net
+gamelook.com.cn
+taptap.cn
+# ── 办公 / 工具 / 下载 ──────────────────────────────────────
+wps.cn
+wps.com
+kingsoft.com
+xunlei.com
+2345.com
+jianguoyun.com
+aliyundrive.com
+# ── 手机 / 硬件厂商 ─────────────────────────────────────────
+mi.com
+xiaomi.com
+miui.com
+huawei.com
+honor.com
+vivo.com
+oppo.com
+realme.com
+meizu.com
+smartisan.com
+# ── 运营商 / 政务 / 教育 ────────────────────────────────────
+10086.cn
+chinaunicom.com
+chinatelecom.com.cn
+189.cn
+gov.cn
+edu.cn
+# ── 招聘 / 企业信息 ─────────────────────────────────────────
+zhaopin.com
+51job.com
+liepin.com
+lagou.com
+bosszhipin.com
+qichacha.com
+tianyancha.com
+# ── 财经 ────────────────────────────────────────────────────
+eastmoney.com
+hexun.com
+jrj.com.cn
+xueqiu.com
+10jqka.com.cn
+# ── 其他常用 ────────────────────────────────────────────────
+apple.com.cn

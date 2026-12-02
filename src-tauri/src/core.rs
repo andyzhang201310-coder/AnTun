@@ -112,6 +112,11 @@ const MASQUE_SERVER: &str = "162.159.198.1";
 const MASQUE_SNI: &str = "consumer-masque.cloudflareclient.com";
 const MASQUE_PORT: u16 = 500;
 
+/// 「国内直连」模式给国内域名用的解析器：阿里 223.5.5.5 / 腾讯 119.29.29.29。
+/// 只在 bypass-mainland 下启用，且必须在 rules 里给这两个 IP 单独放行 DIRECT，
+/// 否则 respect-rules 会让 DNS 查询本身绕进隧道。
+const CN_DNS: [&str; 2] = ["223.5.5.5", "119.29.29.29"];
+
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CoreResult {
@@ -919,7 +924,7 @@ fn masque_proxy(name: &str, cred: &WarpCredential, mtu: u16, network_h2: bool, d
 /// 构建 DNS 段。
 /// preset 使用 IP 形式的 DoH（无需本地引导解析），配合 respect-rules 让解析走隧道；
 /// guard 开启 fake-ip，浏览器只把域名交给核心，避免系统 DNS 明文外泄。
-fn render_dns(dns_mode: &str, dns_custom: &str, guard: bool, ipv6: bool) -> String {
+fn render_dns(dns_mode: &str, dns_custom: &str, guard: bool, ipv6: bool, cn_policy: bool) -> String {
     if dns_mode == "off" {
         return String::new();
     }
@@ -953,11 +958,25 @@ fn render_dns(dns_mode: &str, dns_custom: &str, guard: bool, ipv6: bool) -> Stri
     for d in servers {
         s.push_str(&format!("    - {}\n", d));
     }
+    // 「国内直连」模式下，国内域名必须用国内解析器：nameserver 里只有国外 DoH，
+    // respect-rules 又会把它钉在隧道上，于是「直连的站」仍要绕代理做一次 DNS，
+    // 拿到的还是境外 CDN 节点 —— 连接直连了但一点没快。
+    // 用 nameserver-policy 按域名分流，policy 优先于 nameserver，境外域名不受影响。
+    if cn_policy {
+        s.push_str(&format!(
+            "  nameserver-policy:\n    # 国内域名 → 国内解析器（直连，见 rules 里的 CN_DNS 段）\n"
+        ));
+        for d in crate::cn_direct::domains() {
+            s.push_str(&format!("    \"+.{}\": [{}, {}]\n", d, CN_DNS[0], CN_DNS[1]));
+        }
+    }
     s
 }
 
 /// 渲染 mihomo 配置：支持 WG / AWG / GOOL / MASQUE H3 / H2 / in-MASQUE。
-/// 不依赖 GEOSITE/GEOIP 数据文件，避免首次下载失败。
+/// 不依赖 GEOSITE/GEOIP 数据文件，避免首次下载失败；「国内直连」用内置静态清单
+/// （`cn_direct.rs`）实现同样的效果。
+#[allow(clippy::too_many_arguments)]
 fn render_config(
     cred: &WarpCredential,
     protocol: &str,
@@ -975,6 +994,8 @@ fn render_config(
     psiphon_socks_port: Option<u16>,
     capture_mode: &str,
     ad_block: bool,
+    // 代理模式：custom（默认，全部走代理）/ bypass-mainland（国内域名直连）/ global
+    proxy_mode: &str,
     api_secret: &str,
 ) -> String {
     let effective_mtu = if mtu > 0 { mtu } else { 1280 };
@@ -984,11 +1005,17 @@ fn render_config(
     // 注意不能用 "*"：YAML 里 '*' 是别名标记，内核会直接报解析错误。
     let bind_addr = if allow_lan { "0.0.0.0" } else { "127.0.0.1" };
     let ipv6 = ip_family != "v4";
-    let dns_block = render_dns(dns_mode, dns_custom, dns_guard, ipv6);
-    let dns_rules = if dns_block.is_empty() {
-        String::new()
+    let cn_direct = proxy_mode == "bypass-mainland";
+    let dns_block = render_dns(dns_mode, dns_custom, dns_guard, ipv6, cn_direct);
+    let dns_rules = if !dns_block.is_empty() && cn_direct {
+        // 国内解析器的流量必须直连：respect-rules 下，223.5.5.5 不单独放行会命中
+        // MATCH → 查询本身绕进隧道，等于没换解析器（还多一跳）。
+        CN_DNS
+            .iter()
+            .map(|ip| format!("  - IP-CIDR,{}/32,DIRECT,no-resolve\n", ip))
+            .collect::<String>()
     } else {
-        // 解析器流量跟随隧道（与 1.7.1 一致）。
+        // 隧道侧的解析器（1.1.1.1 / 8.8.8.8）流量跟随隧道（与 1.7.1 一致）。
         // 1.7.8 中途曾把 1.1.1.1 / 8.8.8.8 强制 DIRECT 以避免「DNS 自举死锁」，
         // 但在 1.1.1.1 被封锁的网络里，DoH 直连必然超时：即使 WG 隧道已经建立，
         // 也解析不了 www.cloudflare.com 去做 trace，最终被误判成「隧道未建立」。
@@ -1093,6 +1120,15 @@ fn render_config(
         String::new()
     };
 
+    // 国内直连：内置域名清单直接出局，不绕隧道（清单在 cn_direct.rs）。
+    // 顺序上放在广告规则之后、MATCH 之前 —— 广告命中要能先拦掉，
+    // 而两者都必须在 MATCH 之前，否则会被 MATCH 整段吃掉。
+    let cn_rules = if proxy_mode == "bypass-mainland" {
+        crate::cn_direct::rules()
+    } else {
+        String::new()
+    };
+
     format!(
         r#"# AnTun 自动生成的配置（请勿手动修改）· protocol={protocol}
 mixed-port: {port}
@@ -1126,7 +1162,7 @@ rules:
   - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
   - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
   - DOMAIN-SUFFIX,local,DIRECT
-{ad_rules}  - MATCH,PROXY
+{ad_rules}{cn_rules}  - MATCH,PROXY
 {tun_block}"#,
         protocol = protocol,
         port = port,
@@ -1141,6 +1177,7 @@ rules:
         allow_lan_str = allow_lan_str,
         tun_block = tun_block,
         ad_rules = ad_rules,
+        cn_rules = cn_rules,
     )
 }
 
@@ -1590,6 +1627,8 @@ struct ConnectArgs {
     capture_mode: String,
     /// 广告拦截：把内置广告/追踪域名直接 REJECT（见 adblock.rs）
     ad_block: bool,
+    /// 代理模式：custom / bypass-mainland（国内域名直连）/ global
+    proxy_mode: String,
 }
 
 /// 真正建立连接：下载核心 → 写配置 → 启动 → 通过代理探测出口
@@ -1621,6 +1660,7 @@ pub async fn core_connect(
     psiphon_region: Option<String>,
     capture_mode: Option<String>,
     ad_block: Option<bool>,
+    proxy_mode: Option<String>,
 ) -> Result<CoreResult, String> {
     let cred = fill_defaults(cred);
     let src = crate::credential::source_of(&cred).to_string();
@@ -1646,6 +1686,7 @@ pub async fn core_connect(
         psiphon_region: psiphon_region.unwrap_or_default(),
         capture_mode: capture_mode.unwrap_or_else(|| "proxy".into()),
         ad_block: ad_block.unwrap_or(false),
+        proxy_mode: proxy_mode.unwrap_or_else(|| "custom".into()),
     };
 
     // 连接全过程是同步阻塞的（起 Psiphon 进程、等隧道、起核心、轮询出口），
@@ -1821,6 +1862,7 @@ fn attempt_connect(
         psiphon_port,
         &a.capture_mode,
         a.ad_block,
+        &a.proxy_mode,
         &api_secret,
     );
     let cfg_path = config_path(app)?;
@@ -2355,9 +2397,22 @@ mod tests {
 
     /// ad = 是否开启广告拦截
     fn cfg_ad(dns_mode: &str, guard: bool, sub_exit: &str, sub_via_warp: bool, capture: &str, ad_block: bool) -> String {
+        cfg_mode(dns_mode, guard, sub_exit, sub_via_warp, capture, ad_block, "custom")
+    }
+
+    /// mode = 代理模式：custom / bypass-mainland / global
+    fn cfg_mode(
+        dns_mode: &str,
+        guard: bool,
+        sub_exit: &str,
+        sub_via_warp: bool,
+        capture: &str,
+        ad_block: bool,
+        proxy_mode: &str,
+    ) -> String {
         let cred = builtin_credential();
-        let front = "  - name: \"SUB-NODE\"\n    type: ss\n    server: 1.2.3.4\n    port: 8388";
-        render_config(
+        let front = "  - name: \"SUB-NODE\"\n    type: ss\n    server: 1.2.3.4\n    port: 8388\n    cipher: aes-128-gcm\n    password: test";
+        let cfg = render_config(
             &cred,
             "wg",
             7890,
@@ -2374,8 +2429,14 @@ mod tests {
             None,
             capture,
             ad_block,
+            proxy_mode,
             "test-secret",
-        )
+        );
+        // 排障用：把渲染结果落盘，方便拿真实内核跑 `mihomo -t -f` 校验
+        if let Ok(p) = std::env::var("ANTUN_DUMP_CFG") {
+            let _ = std::fs::write(&p, &cfg);
+        }
+        cfg
     }
 
     #[test]
@@ -2421,6 +2482,73 @@ mod tests {
         let cfg = cfg_ad("off", true, "warp", false, "proxy", true);
         assert!(!cfg.contains("dns:\n"));
         assert!(cfg.contains("DOMAIN-SUFFIX,doubleclick.net,REJECT"));
+    }
+
+    #[test]
+    fn bypass_mainland_emits_cn_direct_before_match() {
+        let cfg = cfg_mode("preset", true, "warp", false, "proxy", false, "bypass-mainland");
+        let baidu = cfg.find("DOMAIN-SUFFIX,baidu.com,DIRECT").expect("缺少国内直连规则");
+        let match_pos = cfg.find("  - MATCH,PROXY").expect("缺少 MATCH 规则");
+        assert!(baidu < match_pos, "国内直连规则必须在 MATCH 之前，否则永远命中不到");
+        assert!(cfg.contains("DOMAIN-SUFFIX,bilibili.com,DIRECT"));
+        // 半个清单都写进去会明显拖慢启动，至少确认条数在预期量级
+        let n = cfg.lines().filter(|l| l.ends_with(",DIRECT") && l.contains("DOMAIN-SUFFIX")).count();
+        assert!(n > 100, "国内直连规则只有 {n} 条，清单可能没被加载");
+    }
+
+    #[test]
+    fn bypass_mainland_also_routes_cn_dns_directly() {
+        // 直连的域名必须用国内解析器，且解析器流量本身要放行 DIRECT，
+        // 否则「直连」只是省了传输，DNS 仍绕隧道（拿到的还是境外 CDN 节点）
+        let cfg = cfg_mode("preset", true, "warp", false, "proxy", false, "bypass-mainland");
+        assert!(cfg.contains("  nameserver-policy:\n"), "缺少国内域名解析策略");
+        assert!(cfg.contains("\"+.baidu.com\": [223.5.5.5, 119.29.29.29]"));
+        assert!(cfg.contains("  - IP-CIDR,223.5.5.5/32,DIRECT,no-resolve"));
+        assert!(cfg.contains("  - IP-CIDR,119.29.29.29/32,DIRECT,no-resolve"));
+        // policy 必须在国内直连规则之前就出现（dns 段在 rules 段之前）
+        let pol = cfg.find("nameserver-policy").unwrap();
+        let rule = cfg.find("DOMAIN-SUFFIX,baidu.com,DIRECT").unwrap();
+        assert!(pol < rule);
+    }
+
+    #[test]
+    fn custom_and_global_leave_dns_untouched() {
+        for mode in ["custom", "global"] {
+            let cfg = cfg_mode("preset", true, "warp", false, "proxy", false, mode);
+            assert!(!cfg.contains("nameserver-policy"), "{mode} 不该改 DNS 策略");
+            assert!(!cfg.contains("223.5.5.5"), "{mode} 不该引入国内解析器");
+        }
+    }
+
+    #[test]
+    fn cn_dns_rules_disappear_when_dns_off() {
+        // DNS 关掉后没有 dns 段，也就不需要给解析器放行
+        let cfg = cfg_mode("off", true, "warp", false, "proxy", false, "bypass-mainland");
+        assert!(!cfg.contains("nameserver-policy"));
+        assert!(!cfg.contains("223.5.5.5"));
+        // 但域名直连规则仍要在
+        assert!(cfg.contains("DOMAIN-SUFFIX,baidu.com,DIRECT"));
+    }
+
+    #[test]
+    fn custom_and_global_emit_no_cn_rules() {
+        for mode in ["custom", "global"] {
+            let cfg = cfg_mode("preset", true, "warp", false, "proxy", false, mode);
+            assert!(
+                !cfg.contains("DOMAIN-SUFFIX,baidu.com,DIRECT"),
+                "{mode} 模式不该带国内直连规则"
+            );
+            assert!(cfg.contains("  - MATCH,PROXY"));
+        }
+    }
+
+    #[test]
+    fn bypass_mainland_keeps_ad_block_ahead_of_cn_rules() {
+        // 广告命中要能先被拦掉：REJECT 段必须在国内直连段之前
+        let cfg = cfg_mode("preset", true, "warp", false, "proxy", true, "bypass-mainland");
+        let ad = cfg.find("DOMAIN-SUFFIX,doubleclick.net,REJECT").expect("缺少广告规则");
+        let cn = cfg.find("DOMAIN-SUFFIX,baidu.com,DIRECT").expect("缺少国内直连规则");
+        assert!(ad < cn, "广告拦截规则要排在国内直连之前");
     }
 
     /// 联网用例（默认忽略）：验证「同目标两次采样 / 跨目标分流」的判定真的能跑通。

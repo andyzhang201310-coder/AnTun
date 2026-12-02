@@ -11,6 +11,10 @@ import { AppIcon } from '../components/AppIcon'
 import { regionName, codeFromNode, displayNodeName } from '../lib/region'
 import { delayClass } from '../lib/stat'
 
+/** 连接环半径（viewBox 0 0 100 100 坐标系），周长用于把弧长换算成角度 */
+const RING_R = 47.9
+const RING_C = 2 * Math.PI * RING_R
+
 export function HomePage() {
   const store = useStore()
   const { settings, conn, endpoints, scanning, nodeTesting, pinnedId, subNodes, savedNodes, nodeStats, coloLog, cancelling, lastError } = store
@@ -179,6 +183,9 @@ export function HomePage() {
   const appKeys = new Set(conns.map((c) => (noAppInfo ? c.host : (c.process || c.host))).filter(Boolean))
   const appCount = appKeys.size
   const ringDeg = conn.connecting ? 220 : conn.connected ? 360 : 0
+  // 状态弧用 SVG 圆的 dash 画（见 .connect-arc）：电视端 WebView 是 Chromium 66，
+  // 不支持 conic-gradient，那条 background 会被整条丢弃，弧就永远不显示。
+  const ringDash = RING_C * (1 - ringDeg / 360)
   const toggleConnect = () => {
     // 连接中点一下就是取消：以前这里直接 return，点错只能干等 Psiphon 重试跑完
     if (conn.connecting) {
@@ -384,13 +391,23 @@ export function HomePage() {
         <div className="home-connect-side">
           <div
             className={`connect-ring ${conn.connected ? 'connected' : ''} ${conn.connecting ? 'pulse' : ''} ${conn.connecting ? 'cancellable' : ''} ${cancelling ? 'cancelling' : ''}`}
-            style={{ ['--ring' as any]: `${ringDeg}deg` }}
             onClick={toggleConnect}
             role="button" tabIndex={0}
             data-tv-primary="connect"
             title={conn.connecting ? t('cancelConnect') : undefined}
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleConnect() } }}
           >
+            {/* 状态弧：轨道 + 进度，用 stroke-dash 表现角度（0 / 220 / 360 度） */}
+            <svg className="connect-arc" viewBox="0 0 100 100" aria-hidden="true" focusable="false">
+              <g transform="rotate(-90 50 50)">
+                <circle className="connect-arc-track" cx="50" cy="50" r={RING_R} />
+                <circle
+                  className="connect-arc-bar"
+                  cx="50" cy="50" r={RING_R}
+                  style={{ strokeDasharray: `${RING_C} ${RING_C}`, strokeDashoffset: ringDash }}
+                />
+              </g>
+            </svg>
             <div className="inner">
               <div className="pwr"><Power size={34} strokeWidth={2.3} /></div>
               <div className="connect-label" style={{ marginTop: 14 }}>

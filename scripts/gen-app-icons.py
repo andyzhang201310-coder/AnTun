@@ -21,14 +21,18 @@
 """
 
 import os
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RES = os.path.join(ROOT, "android", "app", "src", "main", "res")
 
 # 品牌色：对角渐变 蓝紫(#7C86FF) → 中心紫(#7B6EFF) → 右下青(#2FA6E6)
 GRAD_STOPS = [(0.00, (124, 134, 255)), (0.48, (123, 110, 255)), (0.90, (38, 175, 225)), (1.00, (32, 180, 235))]
-BANNER_BG = (11, 15, 20)          # #0B0F14，和 App 深色底一致
+# 横幅底色：原来是一片纯黑 #0B0F14，在电视启动器的深色墙纸上等同于「没有背景」。
+# 改成深蓝紫对角渐变 + 左侧品牌光晕：保留深色气质，但不至于和启动器糊成一片。
+# 注意不要再调亮到品牌渐变的亮度 —— 徽标本身就是紫渐变方块，底色同亮度会把图标吃掉。
+BANNER_BG_TOP = (16, 20, 38)
+BANNER_BG_BOTTOM = (34, 28, 62)
 FONT_BOLD = "C:/Windows/Fonts/segoeuib.ttf"
 
 DENSITIES = [("mdpi", 1.0), ("hdpi", 1.5), ("xhdpi", 2.0), ("xxhdpi", 3.0), ("xxxhdpi", 4.0)]
@@ -121,11 +125,32 @@ def render_mark(px, radius_ratio=0.215):
     return base
 
 
+def banner_background(w, h):
+    """横幅底色：135° 深蓝紫渐变 + 左侧品牌紫光晕（右下补一点青）。
+    渐变只在 256 见方里逐像素算一次再拉伸 —— 纯 Python 直接算 2560x1440 太慢。"""
+    small = 256
+    g = Image.new("RGB", (small, small))
+    px = g.load()
+    for y in range(small):
+        for x in range(small):
+            px[x, y] = _lerp(BANNER_BG_TOP, BANNER_BG_BOTTOM, (x + y) / (2.0 * (small - 1)))
+
+    glow = Image.new("RGBA", (small, small), (0, 0, 0, 0))
+    d = ImageDraw.Draw(glow)
+    d.ellipse([-60, -70, 160, 140], fill=(91, 110, 245, 86))     # 左中偏上：品牌紫
+    d.ellipse([170, 120, 320, 260], fill=(47, 166, 230, 42))     # 右下：品牌青
+    glow = glow.filter(ImageFilter.GaussianBlur(30))
+
+    out = g.resize((w, h), Image.BICUBIC).convert("RGBA")
+    out.alpha_composite(glow.resize((w, h), Image.BICUBIC))
+    return out
+
+
 def render_banner(w, h):
-    """16:9 横幅 = 深色底 + 徽标 + AnTun 字标，整体居中并留足安全边距。"""
+    """16:9 横幅 = 深蓝紫渐变底 + 徽标 + AnTun 字标，整体居中并留足安全边距。"""
     ss = 4
     W, H = w * ss, h * ss
-    img = Image.new("RGBA", (W, H), BANNER_BG + (255,))
+    img = banner_background(W, H)
 
     # 徽标高度先按 0.50H 起算，字标按 0.30H 起算，最后整组等比缩进安全区
     badge = int(H * 0.50)

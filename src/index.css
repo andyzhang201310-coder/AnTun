@@ -504,10 +504,23 @@ html.tv .ver-dot { width: 13px; height: 13px; margin-right: 10px; box-shadow: 0 
 .connect-ring {
   width: 210px; height: 210px; border-radius: 50%; position: relative;
   display: flex; flex-direction: column; align-items: center; justify-content: center;
-  background: conic-gradient(var(--brand) var(--ring, 0deg), var(--surface-3) 0deg);
-  transition: background .3s;
+  background: var(--surface-3);
 }
-.connect-ring.connected { background: conic-gradient(var(--success) 360deg, var(--surface-3) 0deg); }
+/* 状态弧（连接中 220°、已连接 360°）由 SVG 圆的 dash 画，不用 conic-gradient：
+   电视端 WebView 66（Chrome 66）不支持 conic-gradient，整条 background 会被丢弃，
+   结果弧完全不画，看起来只剩遥控器焦点那一圈阴影。 */
+.connect-arc {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  pointer-events: none;
+}
+.connect-arc circle { fill: none; stroke-width: 4.29; }
+.connect-arc-track { stroke: var(--surface-3); }
+.connect-arc-bar {
+  stroke: var(--brand);
+  transition: stroke-dashoffset .3s, stroke .3s;
+}
+.connect-ring.connected .connect-arc-bar { stroke: var(--success); }
+html.tv .connect-arc circle { stroke-width: 3.94; }
 .connect-ring::before {
   content: ''; position: absolute; inset: 9px; border-radius: 50%; background: var(--surface);
   box-shadow: inset 0 2px 12px rgba(24,39,75,.05);

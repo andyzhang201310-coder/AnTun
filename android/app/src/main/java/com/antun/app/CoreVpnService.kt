@@ -100,9 +100,15 @@ class CoreVpnService : VpnService() {
             ""
         }
 
+        // 国内直连清单：同样随包分发，只有「国内直连」模式才真的拼进配置。
+        // 规则与 DNS 策略各要一份：只给规则就是「连接直连、解析绕隧道」。
+        val bypassMainland = req.optJSONObject("net")?.optString("proxyMode", "custom") == "bypass-mainland"
+        val cnDomains = if (bypassMainland) CnDirect.domains(this) else emptyList()
+        val cnRules = if (bypassMainland) CnDirect.rules(this) else ""
+
         // 先把配置渲染一遍（fd 用占位值）：配置有问题应当在建 TUN 之前就失败，
         // 避免白弹一次授权、白建一条隧道。
-        CoreConfig.render(req, 1, "preflight", adRules)
+        CoreConfig.render(req, 1, "preflight", adRules, cnRules, cnDomains)
 
         val builder = Builder()
             .setSession("AnTun")
@@ -141,7 +147,7 @@ class CoreVpnService : VpnService() {
         CoreRest.secret = apiSecret
 
         val cfg = File(filesDir, "antun/config.yaml").apply { parentFile?.mkdirs() }
-        cfg.writeText(CoreConfig.render(req, fd, apiSecret, adRules))
+        cfg.writeText(CoreConfig.render(req, fd, apiSecret, adRules, cnRules, cnDomains))
 
         Log.i(TAG, "starting core: api=$apiPort fd=$fd mtu=$mtu")
         if (NativeCore.start(cfg.absolutePath) != 0) {

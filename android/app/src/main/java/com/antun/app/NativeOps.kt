@@ -326,6 +326,15 @@ object NativeOps {
             }
         }
 
+        // 规则页「内置 N 条国内域名」的条数：与桌面端同一份清单，读 assets 即可
+        "cnDirectInfo" -> {
+            val all = CnDirect.domains(activity)
+            JSONObject().apply {
+                put("count", all.size)
+                put("samples", org.json.JSONArray(all.take(6)))
+            }
+        }
+
         // ── 尚未接入 ────────────────────────────────────────────
         "netDiagnose", "appIcon" ->
             throw BridgeUnsupported(pending(method))

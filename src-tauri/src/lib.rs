@@ -1,6 +1,7 @@
 mod adblock;
 mod app_update;
 mod appicon;
+mod cn_direct;
 mod core;
 mod core_update;
 mod credential;
@@ -168,6 +169,7 @@ pub fn run() {
             node_test::node_test_stop,
             net_diag::net_diagnose,
             adblock::ad_block_info,
+            cn_direct::cn_direct_info,
             appicon::app_icon,
             sync::sync_listen_start,
             sync::sync_listen_stop,

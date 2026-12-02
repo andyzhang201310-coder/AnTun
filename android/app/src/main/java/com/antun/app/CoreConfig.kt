@@ -6,7 +6,8 @@ import org.json.JSONObject
  * mihomo 配置渲染（Android）。
  *
  * 口径与桌面 src-tauri/src/core.rs 的 render_config / render_dns 保持一致：
- *  - DNS 只放国外解析器，respect-rules + proxy-server-nameserver 把解析器钉到隧道；
+ *  - DNS 默认只放国外解析器，respect-rules + proxy-server-nameserver 把解析器钉到隧道；
+ *    「国内直连」模式下国内域名额外用 nameserver-policy 走国内解析器；
  *  - 不依赖 GEOIP/GEOSITE 数据文件（AnTun 规则恒为 MATCH + 域名级 REJECT）；
  *  - TUN 用 file-descriptor 接 VpnService 建好的 fd；
  *  - auto-route / auto-detect-interface 都关：路由由 VpnService.Builder 负责，
@@ -17,14 +18,28 @@ import org.json.JSONObject
  */
 object CoreConfig {
 
+    /** 国内解析器：阿里 DNS + 腾讯 DNS，与桌面端 `CN_DNS` 完全一致。 */
+    private val CN_DNS = listOf("223.5.5.5", "119.29.29.29")
+
     class Unsupported(message: String) : RuntimeException(message)
 
     /**
      * @param adRules 广告拦截规则行（`AdBlock.rules(context)` 的产物）。
      *   由调用方注入而不是在这里读 assets：本对象是不带 Context 的纯渲染器，
      *   预检（preflight）与真正连接用的是同一份规则，避免两处口径不同。
+     * @param cnRules 国内直连规则行（`CnDirect.rules(context)` 的产物），
+     *   只有 proxyMode = bypass-mainland 时才拼进配置。
+     * @param cnDomains 同一份清单的裸域名，用来生成 DNS 的 `nameserver-policy`。
+     *   只传规则不传它，国内站点会「连接直连、解析却绕隧道」，拿到境外 CDN 节点。
      */
-    fun render(req: JSONObject, tunFd: Int, apiSecret: String, adRules: String = ""): String {
+    fun render(
+        req: JSONObject,
+        tunFd: Int,
+        apiSecret: String,
+        adRules: String = "",
+        cnRules: String = "",
+        cnDomains: List<String> = emptyList(),
+    ): String {
         val protocol = req.optString("protocol", "wg").lowercase()
         if (protocol != "wg" && protocol != "awg") {
             throw Unsupported("Android 版暂不支持协议「$protocol」，当前仅支持 WireGuard / AWG")
@@ -54,11 +69,16 @@ object CoreConfig {
         val subViaWarp = net.optBoolean("subViaWarp", false)
         val outbound = if (nodeExit) "SUB-NODE" else "WARP"
 
+        // 国内直连：规则与 DNS 策略必须用同一个判断，否则会出现
+        // 「站点直连了、解析还在境外」的半接线状态。
+        val cnDirect = net.optString("proxyMode", "custom") == "bypass-mainland"
+
         val dns = renderDns(
             mode = net.optString("dnsMode", "preset"),
             custom = net.optString("dnsCustom"),
             guard = net.optBoolean("dnsGuard", true),
             ipv6 = ipv6,
+            cnDomains = if (cnDirect) cnDomains else emptyList(),
         )
 
         return buildString {
@@ -94,6 +114,16 @@ object CoreConfig {
             // 广告/追踪域名在 MATCH 之前判 REJECT：顺序不能反，否则会被 MATCH 全吃掉。
             // 这条链路原来只有桌面端有，安卓配置里恒为 `MATCH,PROXY`，开关点了没用。
             if (adRules.isNotEmpty()) append(adRules)
+            // 国内直连：内置域名清单直接出局（清单与桌面端同一份）。
+            // 放在广告规则之后 —— 广告命中要能先被拦掉；两者都必须在 MATCH 之前。
+            if (cnDirect && cnRules.isNotEmpty()) {
+                append(cnRules)
+            }
+            // 国内解析器本身必须直连：respect-rules 下若不放行，查询会命中 MATCH
+            // 绕进隧道，等于换了 DNS 却仍在境外解析（还多一跳）。
+            if (cnDirect && dns.isNotEmpty()) {
+                for (ip in CN_DNS) appendLine("  - IP-CIDR,$ip/32,DIRECT,no-resolve")
+            }
             appendLine("  - MATCH,PROXY")
             appendLine()
             append(dns)
@@ -152,8 +182,17 @@ object CoreConfig {
         }
     }
 
-    /** 与桌面 render_dns 同口径：nameserver 只放国外解析器，国内靠 RTT 自然落败 */
-    private fun renderDns(mode: String, custom: String, guard: Boolean, ipv6: Boolean): String {
+    /**
+     * 与桌面 render_dns 同口径：nameserver 只放国外解析器，国内域名在
+     * `cnDomains` 非空时改走 `nameserver-policy` 指定的国内解析器。
+     */
+    private fun renderDns(
+        mode: String,
+        custom: String,
+        guard: Boolean,
+        ipv6: Boolean,
+        cnDomains: List<String>,
+    ): String {
         if (mode == "off") return ""
         val servers = if (mode == "custom") {
             custom.split(',', '\n', '\r', ' ', ';').map { it.trim() }.filter { it.isNotEmpty() }
@@ -183,6 +222,16 @@ object CoreConfig {
             }
             appendLine("  nameserver:")
             servers.forEach { appendLine("    - $it") }
+            // 国内域名用国内解析器：nameserver 里只有国外 DoH，respect-rules 又会把
+            // 它钉在隧道上，于是「直连的站」仍要绕代理解析、拿到的还是境外 CDN 节点。
+            // nameserver-policy 优先于 nameserver，境外域名不受影响。
+            if (cnDomains.isNotEmpty()) {
+                appendLine("  nameserver-policy:")
+                appendLine("    # 国内域名 → 国内解析器（直连，见 rules 里的 IP-CIDR 段）")
+                for (d in cnDomains) {
+                    appendLine("    \"+.$d\": [${CN_DNS[0]}, ${CN_DNS[1]}]")
+                }
+            }
         }
     }
 }

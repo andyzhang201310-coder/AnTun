@@ -188,6 +188,7 @@ export class DesktopAdapter implements EngineAdapter {
         psiphonRegion: opts.settings.psiphonRegion ?? '',
         captureMode: opts.settings.captureMode,
         adBlock: opts.settings.adBlock,
+        proxyMode: opts.settings.proxyMode,
       },
       picked,
     ) as CoreResult

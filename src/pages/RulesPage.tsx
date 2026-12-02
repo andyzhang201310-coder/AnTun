@@ -17,11 +17,19 @@ export function RulesPage() {
   const [policy, setPolicy] = useState<Rule['policy']>('WARP')
   // 广告拦截清单以 Rust 侧为唯一来源，这里只取条数和样例做展示
   const [adInfo, setAdInfo] = useState<{ count: number; samples: string[] } | null>(null)
+  // 国内直连清单同理：条数随包固定，取不到就显示「—」
+  const [cnInfo, setCnInfo] = useState<{ count: number; samples: string[] } | null>(null)
 
   useEffect(() => {
     const desk = (window as any).AnTunDesktop
     if (!desk?.adBlockInfo) return
     desk.adBlockInfo().then(setAdInfo).catch(() => setAdInfo(null))
+  }, [])
+
+  useEffect(() => {
+    const desk = (window as any).AnTunDesktop
+    if (!desk?.cnDirectInfo) return
+    desk.cnDirectInfo().then(setCnInfo).catch(() => setCnInfo(null))
   }, [])
 
   const custom = rules.filter((r) => !r.builtin)
@@ -69,6 +77,21 @@ export function RulesPage() {
             { value: 'global', label: t('proxyModeGlobal') },
           ]}
         />
+        {/* 三种模式的实际差别只有一句说明，放在分段下面比塞进选项标签里清楚 */}
+        <div className="d" style={{ marginTop: 10 }}>
+          {settings.proxyMode === 'bypass-mainland'
+            ? tr('proxyModeBypassDesc', settings.lang, { n: cnInfo?.count ?? '—' })
+            : settings.proxyMode === 'global'
+              ? t('proxyModeGlobalDesc')
+              : t('proxyModeCustomDesc')}
+        </div>
+        {settings.proxyMode === 'bypass-mainland' && cnInfo && cnInfo.samples.length > 0 && (
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 10 }}>
+            {cnInfo.samples.map((d) => (
+              <span key={d} className="badge badge-green mono badge-xs">{d}</span>
+            ))}
+          </div>
+        )}
       </Card>
 
       {settings.proxyMode === 'custom' && (

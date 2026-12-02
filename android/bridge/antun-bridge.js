@@ -126,6 +126,7 @@
     nodeTestStop: function () { return call('nodeTestStop') },
     netDiagnose: function (port, kind) { return call('netDiagnose', { port: port, kind: kind }) },
     adBlockInfo: function () { return call('adBlockInfo') },
+    cnDirectInfo: function () { return call('cnDirectInfo') },
     appIcon: function (process) { return call('appIcon', { process: process }) },
 
     // ── 内核与整包更新（Android 语义不同，原生侧会明确报不支持）──
