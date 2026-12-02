@@ -19,6 +19,13 @@ let cancelRequested = false
 /** 出口信息补探的互斥：连接时探测失败后由健康检查补一次，避免反复发起 */
 let exitRefreshing = false
 
+/**
+ * 安卓版从未内置 Psiphon（APK 里没有 psiphon.exe，也没有对应的 tunnel-core .so）。
+ * 界面已经把开关隐藏了，但设置可能来自桌面备份导入或升级前的残留，
+ * 这里再兜一层：安卓上一律按「未开启」下发，避免后端直接抛 Unsupported 让连接失败。
+ */
+const ON_ANDROID = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)
+
 function ensureAdapter(): EngineAdapter {
   const s = useStore.getState()
   if (!engineAdapter) {
@@ -144,7 +151,7 @@ async function engineConnect(optsOverride?: Partial<ConnectOptions>): Promise<bo
         frontConfig: frontNode?.config,
         frontType: frontNode?.nodeType,
         captureMode: s.settings.captureMode,
-        psiphon: s.settings.psiphon && s.settings.connMode === 'warp',
+        psiphon: !ON_ANDROID && s.settings.psiphon && s.settings.connMode === 'warp',
         settings: { ...s.settings, timeoutSec },
         ...optsOverride,
       }

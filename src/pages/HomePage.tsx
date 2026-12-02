@@ -604,36 +604,41 @@ export function HomePage() {
                 } />
               <FieldRow title={t('rescan')} desc={t('rescanDesc')}
                 control={<Toggle checked={settings.rescan} onChange={(v) => store.setSetting('rescan', v)} />} />
-            <FieldRow
-              title={t('psiphon')}
-              disabled={settings.connMode === 'subscription' || switching}
-              desc={
-                  psiphonReady === false
-                    ? t('psiphonDescMissing')
-                    : settings.connMode === 'subscription'
-                    ? t('psiphonSubOnly')
-                    : switching
-                      ? t('psiphonSwitching')
-                      : conn.connecting
-                        ? t('psiphonSwitchNow')
-                        : conn.connected
-                          ? t('psiphonDescConnected')
-                          : t('psiphonDesc')
-                }
-                control={
-                  <Toggle
-                    checked={settings.psiphon}
-                    disabled={settings.connMode === 'subscription' || switching}
-                    title={settings.connMode === 'subscription' ? t('psiphonSubOnly') : undefined}
-                    onChange={(v) => void togglePsiphon(v)}
-                  />
-                }
-              />
-            {!!psiphonNote && (
-              <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start', color: 'var(--warn)', fontSize: 11.5, lineHeight: 1.6, padding: '4px 0 10px' }}>
-                <AlertCircle size={13} style={{ flexShrink: 0, marginTop: 2 }} />
-                <span>{psiphonNote}</span>
-              </div>
+            {/* 安卓版从未内置 Psiphon，开关留在首页只会点了报错；与设置页一致，整行不渲染 */}
+            {!isAndroid && (
+              <>
+                <FieldRow
+                  title={t('psiphon')}
+                  disabled={settings.connMode === 'subscription' || switching}
+                  desc={
+                    psiphonReady === false
+                      ? t('psiphonDescMissing')
+                      : settings.connMode === 'subscription'
+                        ? t('psiphonSubOnly')
+                        : switching
+                          ? t('psiphonSwitching')
+                          : conn.connecting
+                            ? t('psiphonSwitchNow')
+                            : conn.connected
+                              ? t('psiphonDescConnected')
+                              : t('psiphonDesc')
+                  }
+                  control={
+                    <Toggle
+                      checked={settings.psiphon}
+                      disabled={settings.connMode === 'subscription' || switching}
+                      title={settings.connMode === 'subscription' ? t('psiphonSubOnly') : undefined}
+                      onChange={(v) => void togglePsiphon(v)}
+                    />
+                  }
+                />
+                {!!psiphonNote && (
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start', color: 'var(--warn)', fontSize: 11.5, lineHeight: 1.6, padding: '4px 0 10px' }}>
+                    <AlertCircle size={13} style={{ flexShrink: 0, marginTop: 2 }} />
+                    <span>{psiphonNote}</span>
+                  </div>
+                )}
+              </>
             )}
             </Card>
           </div>

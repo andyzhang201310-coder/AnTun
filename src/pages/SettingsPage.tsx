@@ -802,49 +802,55 @@ export function SettingsPage() {
         <FieldRow title={t('dnsLeak')} desc={t('dnsLeakDesc')} control={
           <Toggle checked={s.dnsLeak} onChange={(v) => store.setSetting('dnsLeak', v)} />
         } />
-        <FieldRow
-          title={t('psiphon')}
-          disabled={s.connMode === 'subscription' || psiphonBusy}
-          desc={
-            s.connMode === 'subscription' ? t('psiphonSubOnly')
-              : psiphonBusy ? t('psiphonSwitching')
-                : store.conn.connected ? t('psiphonDescConnected')
-                  : store.conn.connecting ? t('psiphonSwitchNow')
-                    : t('psiphonDesc')
-          }
-          control={
-            <Toggle
-              checked={s.psiphon}
-              disabled={s.connMode === 'subscription' || psiphonBusy}
-              title={s.connMode === 'subscription' ? t('psiphonSubOnly') : undefined}
-              onChange={(v) => void togglePsiphon(v)}
-            />
-          }
-        />
-        {s.psiphon && (
+        {/* 安卓版从没内置 Psiphon（tunnel-core 需随 APK 编译，见 CoreConfig 的 Unsupported），
+            这一行留着只会让人以为能开，实际一连就报错 —— 整块不渲染。 */}
+        {!isAndroid && (
           <>
             <FieldRow
-              stack
-              title={t('regionExit')}
-              desc={regionChainDisabled ? t('regionChainDisabled') : undefined}
+              title={t('psiphon')}
+              disabled={s.connMode === 'subscription' || psiphonBusy}
+              desc={
+                s.connMode === 'subscription' ? t('psiphonSubOnly')
+                  : psiphonBusy ? t('psiphonSwitching')
+                    : store.conn.connected ? t('psiphonDescConnected')
+                      : store.conn.connecting ? t('psiphonSwitchNow')
+                        : t('psiphonDesc')
+              }
               control={
-                <select
-                  className="select"
-                  disabled={regionChainDisabled}
-                  value={s.psiphonRegion}
-                  onChange={(e) => changeRegion(e.target.value.toUpperCase())}
-                >
-                  {regionOptions.map((r) => {
-                    const name = s.lang === 'zh' ? r.nameZh : r.nameEn
-                    return <option key={r.code || 'auto'} value={r.code}>{r.code ? `${name} · ${r.code}${r.live ? ' ●' : ''}` : name}</option>
-                  })}
-                </select>
+                <Toggle
+                  checked={s.psiphon}
+                  disabled={s.connMode === 'subscription' || psiphonBusy}
+                  title={s.connMode === 'subscription' ? t('psiphonSubOnly') : undefined}
+                  onChange={(v) => void togglePsiphon(v)}
+                />
               }
             />
-            {regionMsg && (
-              <div className="msg-line" style={{ marginTop: 4, color: regionMsg.ok ? 'var(--success)' : 'var(--danger)' }}>
-                {regionMsg.text}
-              </div>
+            {s.psiphon && (
+              <>
+                <FieldRow
+                  stack
+                  title={t('regionExit')}
+                  desc={regionChainDisabled ? t('regionChainDisabled') : undefined}
+                  control={
+                    <select
+                      className="select"
+                      disabled={regionChainDisabled}
+                      value={s.psiphonRegion}
+                      onChange={(e) => changeRegion(e.target.value.toUpperCase())}
+                    >
+                      {regionOptions.map((r) => {
+                        const name = s.lang === 'zh' ? r.nameZh : r.nameEn
+                        return <option key={r.code || 'auto'} value={r.code}>{r.code ? `${name} · ${r.code}${r.live ? ' ●' : ''}` : name}</option>
+                      })}
+                    </select>
+                  }
+                />
+                {regionMsg && (
+                  <div className="msg-line" style={{ marginTop: 4, color: regionMsg.ok ? 'var(--success)' : 'var(--danger)' }}>
+                    {regionMsg.text}
+                  </div>
+                )}
+              </>
             )}
           </>
         )}
