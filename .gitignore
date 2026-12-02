@@ -66,6 +66,7 @@ android/app/src/main/jniLibs/
 
 # 临时截图/验证脚本
 .tmp-shots/
+.tmp-tv/
 
 # 发布产物 / 自更新清单（由 scripts/generate-update-manifest.cjs 生成）
 update.json

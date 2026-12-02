@@ -5,6 +5,7 @@ import {
 import { useStore } from '../store'
 import { useEngine } from '../engine/useEngine'
 import { tr } from '../i18n'
+import { useRowWindow } from '../lib/useRowWindow'
 import { Card, formatRate } from '../components/ui'
 import { Flag } from '../components/Flag'
 import { codeFromNode, displayNodeName } from '../lib/region'
@@ -67,6 +68,8 @@ export function SavedPage() {
       return dir * (x - y)
     })
   }, [savedNodes, query, sortKey])
+  // 电视端首屏只渲染前十几行，其余逐帧补齐（见 lib/useRowWindow）
+  const rowWindow = useRowWindow(list.length)
 
   /** 订阅里还没收藏的节点，用于「从订阅导入」 */
   const importable = useMemo(() => {
@@ -282,7 +285,7 @@ export function SavedPage() {
                   <span />
                 </div>
                 <div className="saved-body">
-                  {list.map((n) => {
+                  {list.slice(0, rowWindow).map((n) => {
                     const on = sel.includes(n.id)
                     const busy = testing
                     return (

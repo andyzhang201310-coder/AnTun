@@ -18,6 +18,7 @@ import android.util.Log
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -171,6 +172,19 @@ class MainActivity : Activity() {
         // 扫码走 getUserMedia：WebView 必须显式接住 onPermissionRequest 并授权 VIDEO_CAPTURE，
         // 否则不管 Manifest 有没有 CAMERA，getUserMedia 都直接抛 NotAllowedError（真机实测）。
         web.webChromeClient = object : WebChromeClient() {
+            /**
+             * 只转发带 `[tv-` 前缀的控制台消息到 logcat。
+             *
+             * 新版 WebView 不再默认把 console 转发到 logcat，没有这条就完全看不到
+             * 前端打点。只放行自己的诊断前缀，避免把业务数据（订阅地址等）写进
+             * 可被 adb 读取的日志里。
+             */
+            override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
+                val text = msg.message()
+                if (text.startsWith("[tv-")) Log.i("AnTunWeb", text)
+                return true
+            }
+
             override fun onPermissionRequest(request: PermissionRequest) {
                 val wantsCamera = request.resources.any {
                     it == PermissionRequest.RESOURCE_VIDEO_CAPTURE

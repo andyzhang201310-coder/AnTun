@@ -85,6 +85,13 @@ function candidates(): HTMLElement[] {
   const root: ParentNode = scope ?? document
   const out: HTMLElement[] = []
   root.querySelectorAll<HTMLElement>(SELECTOR).forEach((el) => {
+    /**
+     * 电视端页面保活后，7 个隐藏页的控件也在 DOM 里。它们本来会被 usable()
+     * 通过 rect 判成 0 尺寸而排除，但那是逐个 getComputedStyle + getBoundingClientRect ——
+     * 每按一次方向键就对上万个节点做一次强制样式计算，比当初的挂载还慢。
+     * 祖先上有 data-page-off 就直接跳过，纯 DOM 遍历，代价可以忽略。
+     */
+    if (el.closest('[data-page-off]')) return
     if (usable(el)) out.push(el)
   })
   return out
@@ -705,7 +712,14 @@ export function focusPageContent(force = false) {
    */
   if (!force && current && document.contains(current)
     && current.closest('.desktop-sidebar') && current.hasAttribute('data-active')) return
-  const wrap = document.querySelector<HTMLElement>('.content-scroll .page-wrap')
+  /**
+   * 取当前可见页的 wrap。电视端页面保活后 8 个 `.page-wrap` 同时在 DOM 里，
+   * 直接 `querySelector('.content-scroll .page-wrap')` 永远拿到首页那一棵 ——
+   * 从侧栏按「右」进内容区，焦点就飞到看不见的首页去了。
+   */
+  const wrap =
+    document.querySelector<HTMLElement>('.content-scroll .page-slot:not([data-page-off]) .page-wrap')
+    ?? document.querySelector<HTMLElement>('.content-scroll .page-wrap')
   if (!wrap) return
   const list: HTMLElement[] = []
   wrap.querySelectorAll<HTMLElement>(SELECTOR).forEach((el) => {

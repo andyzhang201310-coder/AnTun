@@ -7,6 +7,7 @@ import { Flag } from '../components/Flag'
 import { codeFromNode, displayNodeName } from '../lib/region'
 import { parseSubscription } from '../engine/subscription'
 import { delayClass, speedClass } from '../lib/stat'
+import { useRowWindow } from '../lib/useRowWindow'
 import { startNodeTest, stopNodeTest, useNodeTest, clearNodeTestMsg } from '../lib/nodeTestTask'
 import type { Subscription, SubNode } from '../types'
 
@@ -200,6 +201,8 @@ export function ModesPage() {
     }
     return [...subNodes].sort((a, b) => weight(a) - weight(b))
   }, [subNodes, nodeStats, sortKey])
+  // 电视端首屏只渲染前十几行，其余逐帧补齐（见 lib/useRowWindow）
+  const rowWindow = useRowWindow(nodeList.length)
 
   // 协议缩写：完整名（wireguard）在窄列里会被截断
   const shortType = (t2: string) => {
@@ -394,7 +397,7 @@ export function ModesPage() {
                   <span>{t('nodeSpeed')}</span>
                   <span style={{ textAlign: 'right' }}>{t('nodeAction')}</span>
                 </div>
-                {nodeList.length ? nodeList.map((node) => {
+                {nodeList.length ? nodeList.slice(0, rowWindow).map((node) => {
                   const selected = s.frontNodeId === node.id
                   const st = nodeStats[node.id]
                   const delay = st?.delay ?? -1

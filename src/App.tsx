@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
+import type { ComponentType } from 'react'
 import { Sidebar, TopBar } from './components/Shell'
 import { ThemeLangControls } from './components/ui'
 import { BrandMark } from './components/BrandMark'
@@ -15,6 +16,7 @@ import { tr } from './i18n'
 import { runBackHandler } from './lib/backstack'
 import { ensureStorageRestored, maybeScrubLocalStorage, setScrubUiSink, type ScrubUi } from './lib/storageScrub'
 import { focusPageContent } from './lib/tvnav'
+import { markRenderEnd, markRenderStart, takeTrace } from './lib/tvTrace'
 import type { PageId } from './types'
 
 const PAGE_META: Record<PageId, { key: string; sub: string }> = {
@@ -26,6 +28,27 @@ const PAGE_META: Record<PageId, { key: string; sub: string }> = {
   settings: { key: 'settingsTitle', sub: 'settingsSub' },
   logs: { key: 'logsTitle', sub: 'logsSub' },
   about: { key: 'aboutTitle', sub: 'openSource' },
+}
+
+/**
+ * 页面组件表，每页都套 memo。
+ *
+ * 两个作用：
+ *  1. 查表代替 `{page === 'home' && <HomePage/>}` 那一串判断，切页只换一个组件。
+ *  2. memo 掉与切页无关的重渲染 —— 页面组件不接收任何 props，渲染只取决于自己
+ *     订阅的 store 片段。不套 memo 的话，App 因为切页重渲染时会连带把 8 个页面的
+ *     render 全跑一遍（节点页要遍历上百个节点、设置页要拼十几张卡片），
+ *     实测这一下就要几百毫秒，而且用户完全看不见。
+ */
+const MEMO_PAGES: Record<PageId, ComponentType> = {
+  home: memo(HomePage),
+  modes: memo(ModesPage),
+  nodes: memo(NodesPage),
+  saved: memo(SavedPage),
+  rules: memo(RulesPage),
+  settings: memo(SettingsPage),
+  logs: memo(LogsPage),
+  about: memo(AboutPage),
 }
 
 /** 首页「再按一次返回退出」的计时基准（模块级：跨渲染保持） */
@@ -78,6 +101,7 @@ function usePlatformDetect() {
 }
 
 export default function App() {
+  markRenderStart()
   useAppearance()
   usePlatformDetect()
   // 逐项订阅：连接后的实时数据在独立的 useLive store 里，这里不会被牵着重渲染
@@ -131,10 +155,60 @@ export default function App() {
     setShowNotice(false)
   }
 
+  /**
+   * 电视端切页耗时打点：从「遥控器焦点落到菜单项」到「新页首帧上屏」。
+   *
+   * 必须排在其他 `[page]` effect 前面：effect 按声明顺序执行，排后面就会被
+   * 前面那些 effect 里的强制布局拖住，量出来的不是 React 的提交时间。
+   */
+  useEffect(() => {
+    if (!document.documentElement.classList.contains('tv')) return
+    const trace = takeTrace()
+    if (!trace) return
+    const commitMs = performance.now() - trace.from
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const paintMs = performance.now() - trace.from
+      console.log(
+        `[tv-switch] ${page} total=${commitMs.toFixed(0)} paint=${paintMs.toFixed(0)} `
+        + `wait=${trace.wait.toFixed(0)} render=${trace.render.toFixed(0)}`,
+      )
+    }))
+  }, [page])
+
   // 换页后把遥控器焦点带进内容区（仅电视端生效，桌面/手机是空操作）
   useEffect(() => {
-    const timer = window.setTimeout(focusPageContent, 80)
+    const timer = window.setTimeout(() => {
+      /**
+       * 焦点还在侧栏就别抢。
+       *
+       * 侧栏现在是「焦点到哪一项，右侧就切到哪一页」，用户在菜单里按上下浏览时
+       * 本来就该留在菜单里 —— 每切一页就把焦点搬进内容区，等于按一下下键就被
+       * 甩出侧栏，菜单再也走不动。这里直接看真实的 document.activeElement，
+       * 比内部记录的 current 可靠（tvnav 只在它自己搬焦点时才更新那个变量）。
+       */
+      const el = document.activeElement as HTMLElement | null
+      if (el && el.closest('.desktop-sidebar')) return
+      focusPageContent()
+    }, 80)
     return () => window.clearTimeout(timer)
+  }, [page])
+
+  /**
+   * 保活后所有页共用 `.content-scroll` 这一个滚动条：不重置的话，在节点页
+   * 滚到中间再切到设置页，设置页会从同一个位置开始 —— 用户看到的是
+   * 「新页刚打开就停在半页」。旧版每次重挂天然从顶部开始，这里显式对齐。
+   *
+   * 推迟到下一帧：React 刚把新页从 `display:none` 改成可见，此时读/写 scrollTop
+   * 会**强制浏览器立刻做完整个布局**并同步返回。在电视上那一次布局要几百毫秒，
+   * 全部算进切页延迟里 —— 实测把这条改成同步执行时，连最简单的「关于」页也要
+   * 440ms。放到 rAF 里之后，页面先上屏，归零动作落在下一帧，用户看不见。
+   */
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => {
+      const el = document.querySelector<HTMLElement>('.content-scroll')
+      if (el && el.scrollTop !== 0) el.scrollTop = 0
+    })
+    return () => cancelAnimationFrame(raf)
   }, [page])
 
   /**
@@ -184,6 +258,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showNotice])
 
+  markRenderEnd()
   return (
     <div className="app-shell">
       <Sidebar />
@@ -195,14 +270,10 @@ export default function App() {
           />
         </TopBar>
         <div className="content-scroll">
-          {page === 'home' && <HomePage />}
-          {page === 'modes' && <ModesPage />}
-          {page === 'nodes' && <NodesPage />}
-          {page === 'saved' && <SavedPage />}
-          {page === 'rules' && <RulesPage />}
-          {page === 'settings' && <SettingsPage />}
-          {page === 'logs' && <LogsPage />}
-          {page === 'about' && <AboutPage />}
+          {(() => {
+            const Page = MEMO_PAGES[page]
+            return <Page />
+          })()}
         </div>
       </div>
 

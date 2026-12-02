@@ -1,10 +1,11 @@
 import { Home, Layers, Server, Star, ShieldCheck, Settings, ScrollText, Info, Wifi, WifiOff, Monitor, Smartphone, Tv, Globe } from 'lucide-react'
-import { startTransition, useEffect, useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import type { PageId, Platform } from '../types'
 import { useStore } from '../store'
 import { tr } from '../i18n'
 import { checkAppUpdateBadge, useAppUpdateBadge } from '../lib/appUpdateBadge'
+import { markFocus } from '../lib/tvTrace'
 import { BrandMark } from './BrandMark'
 
 const NAV: { id: PageId; key: string; icon: typeof Home }[] = [
@@ -28,6 +29,17 @@ export const APP_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__
  * 160ms 大致相当于人眼感知「已经停手」的下限，且刚好盖住 2–3 次重复。
  */
 const TV_SWITCH_DELAY = 160
+
+/**
+ * 「这是一次新的按键」还是「方向键还在自动重复」的分界（ms）。
+ *
+ * 遥控器按住不放时 Chromium 每 40–60ms 送一次焦点移动；人手单次按键或者
+ * 隔一会儿再按一下，间隔通常在 150ms 以上。取 110ms 正好落在两者中间。
+ *
+ * 上一版不分情况，所有切换都先等 160ms 再动手 —— 那 160ms 对单次按键是纯空等，
+ * 用户按下去、焦点环已经动了、右边却要过半秒才变，这就是「还是卡」的来源。
+ */
+const TV_REPEAT_GAP = 110
 
 function PlatformIcon({ p }: { p: Platform }) {
   if (p === 'android') return <Smartphone size={14} />
@@ -63,20 +75,44 @@ export function Sidebar() {
    * 焦点移动本身几乎零成本（只换一个 class），所以照旧即时响应；
    * 页面等内容停稳再切，连按 7 下只真正挂载 1 次。
    */
+  /**
+   * 电视端「焦点即切页」。
+   *
+   * 遥控器把焦点从一项移到另一项时就已经表达了「我要看这页」，
+   * 再要求按一次「确定」等于让人多按一下才知道切没切。
+   *
+   * 分两种情况：
+   *  - 人手单次按键（间隔 > TV_REPEAT_GAP）→ 立刻切，零等待；
+   *  - 按住方向键（间隔 40–60ms）→ 合并到停手后 160ms 再切，连按 7 下只切 1 次。
+   *
+   * 页面本身在电视端是保活的（见 App.tsx），所以哪怕第一下就切，成本也只是
+   * 一次 display 切换；只有「这页从没打开过」时才真的要挂载。
+   */
   const switchTimer = useRef(0)
   const pendingPage = useRef<PageId | null>(null)
+  /** 上一次焦点移动的时间戳：用来区分单次按键与自动重复 */
+  const lastFocusAt = useRef(0)
   const goPage = (id: PageId) => {
     window.clearTimeout(switchTimer.current)
     switchTimer.current = 0
     pendingPage.current = null
     if (useStore.getState().page === id) return
-    // 低优先级更新：导航高亮先落笔，页面挂载让出主线程缝隙（React 19 并发渲染）
-    startTransition(() => setPage(id))
+    // 不用 startTransition：切页是这次按键唯一的目的，降级成低优先级只会让
+    // 后台的流量统计刷新插到前面，页面出现得更晚。导航高亮本身就是同一个
+    // setPage 驱动的，不存在「先高亮后换页」的取舍了。
+    setPage(id)
   }
-  const queuePage = (id: PageId) => {
+  const queuePage = (id: PageId, gap: number) => {
     if (useStore.getState().page === id) return
     pendingPage.current = id
     window.clearTimeout(switchTimer.current)
+    switchTimer.current = 0
+    if (gap > TV_REPEAT_GAP) {
+      // 新的一次按键：马上切
+      goPage(id)
+      return
+    }
+    // 方向键还在重复：等内容停稳
     switchTimer.current = window.setTimeout(() => goPage(id), TV_SWITCH_DELAY)
   }
   /** 焦点离开菜单时把还没落地的切页补上，避免「高亮在这一项、右边还是上一页」 */
@@ -136,18 +172,18 @@ export function Sidebar() {
                 data-active={active ? '1' : undefined}
                 onClick={() => goPage(n.id)}
                 /**
-                 * 电视端「焦点即切页」。
-                 *
-                 * 遥控器把焦点从一项移到另一项时就已经表达了「我要看这页」，
-                 * 再要求按一次「确定」等于让人多按一下才知道切没切。
+                 * 电视端「焦点即切页」，判断与合并规则见 queuePage 上方注释。
                  * 只在电视上启用：桌面端的 Tab 键浏览不应该顺手改页面。
                  * 换页后 tvnav 的 focusPageContent 会识别「焦点在侧栏」而不再抢焦点，
                  * 所以按住上下键可以一路浏览菜单。
-                 *
-                 * 走 queuePage 而不是直接切：连续换焦点只挂载最后一页（见上方注释）。
                  */
                 onFocus={() => {
-                  if (document.documentElement.classList.contains('tv')) queuePage(n.id)
+                  if (!document.documentElement.classList.contains('tv')) return
+                  const now = performance.now()
+                  const gap = now - lastFocusAt.current
+                  lastFocusAt.current = now
+                  markFocus()
+                  queuePage(n.id, gap)
                 }}
                 style={{
                   display: 'flex', alignItems: 'center', padding: '12px 14px', borderRadius: 12,
