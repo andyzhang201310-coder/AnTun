@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import type { PageId, Platform } from '../types'
 import { useStore } from '../store'
 import { tr } from '../i18n'
+import { checkAppUpdateBadge, useAppUpdateBadge } from '../lib/appUpdateBadge'
 import { BrandMark } from './BrandMark'
 
 const NAV: { id: PageId; key: string; icon: typeof Home }[] = [
@@ -42,7 +43,15 @@ export function Sidebar() {
   const settings = useStore((s) => s.settings)
   const platform = useStore((s) => s.platform)
   const connected = useStore((s) => s.conn.connected)
-  const t = (k: string) => tr(k, settings.lang)
+  const t = (k: string, vars?: Record<string, string | number>) => tr(k, settings.lang, vars)
+  // 有新版本时在版本号前亮一个小红点（启动后静默查一次，失败不打扰）
+  const updateAvailable = useAppUpdateBadge((s) => s.available)
+  const updateVersion = useAppUpdateBadge((s) => s.latestVersion)
+  useEffect(() => {
+    // 延后 8 秒：启动瞬间要拉订阅、起内核，更新检查别去抢那点带宽与线程
+    const id = window.setTimeout(() => void checkAppUpdateBadge(), 8000)
+    return () => window.clearTimeout(id)
+  }, [])
   /**
    * 电视端「焦点即切页」的合并窗口。
    *
@@ -173,7 +182,19 @@ export function Sidebar() {
           {/* 左下角版本号：与 package.json / 安装包保持一致 */}
           <div className="side-ver muted mono">
             <span>AnTun</span>
-            <span title={`${t('version')} ${APP_VERSION}`}>v{APP_VERSION}</span>
+            <span
+              className="side-ver-tag"
+              title={
+                updateAvailable
+                  ? updateVersion
+                    ? t('appUpdateAvailable', { v: updateVersion })
+                    : t('appUpdateBadgeTip')
+                  : `${t('version')} ${APP_VERSION}`
+              }
+            >
+              {updateAvailable && <i className="ver-dot" aria-hidden="true" />}
+              <span>v{APP_VERSION}</span>
+            </span>
           </div>
         </div>
       </aside>

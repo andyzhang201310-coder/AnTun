@@ -485,7 +485,7 @@ fn ensure_wintun(app: &AppHandle) -> Result<PathBuf, String> {
 /// 提权重启时新实例带的标记参数：告诉新进程「你是被旧实例提权拉起来的」。
 const RELAUNCH_ARG: &str = "--elevated-relaunch";
 /// 新实例要等待退出的旧进程 pid。
-const RELAUNCH_WAIT_ARG: &str = "--elevated-wait-pid=";
+pub(crate) const RELAUNCH_WAIT_ARG: &str = "--elevated-wait-pid=";
 
 /// 启动阶段的诊断日志。
 ///

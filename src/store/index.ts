@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { persist, createJSONStorage } from 'zustand/middleware'
 import type { StateStorage } from 'zustand/middleware'
 import { isSealed, openText, sealText } from '../lib/secureStorage'
+import { ensureStorageRestored } from '../lib/storageScrub'
 import type {
   Settings, ConnState, Endpoint, Rule, LogEntry, HistoryStep,
   LatencyPoint, PageId, Lang, Theme, Platform, Subscription, SubNode, NodeStat, SavedNode, ConnEntry,
@@ -209,17 +210,25 @@ export function flushPersist() {
   pendingWrites.clear()
 }
 
+function readPersist(name: string): string | null | Promise<string | null> {
+  let raw: string | null
+  try { raw = localStorage.getItem(name) } catch { return null }
+  if (raw == null) return null
+  if (!isSealed(raw)) {
+    // 老版本存下的明文：本次照常使用，同时升级成密文
+    enqueueWrite(name, raw)
+    return raw
+  }
+  return openText(raw)
+}
+
 const persistStorage: StateStorage = {
   getItem: (name) => {
-    let raw: string | null
-    try { raw = localStorage.getItem(name) } catch { return null }
-    if (raw == null) return null
-    if (!isSealed(raw)) {
-      // 老版本存下的明文：本次照常使用，同时升级成密文
-      enqueueWrite(name, raw)
-      return raw
-    }
-    return openText(raw)
+    // 明文清理把整个 localStorage 数据库删掉过：先等原生把加密备份写回来。
+    // 有存档时 ensureStorageRestored 同步返回，启动路径与以前一致。
+    const gate = ensureStorageRestored()
+    if (gate) return gate.then(() => readPersist(name))
+    return readPersist(name)
   },
   setItem: (name, value) => {
     pendingWrites.set(name, value)

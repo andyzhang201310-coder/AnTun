@@ -13,6 +13,7 @@ import { AboutPage } from './pages/AboutPage'
 import { useStore, applyAppearance } from './store'
 import { tr } from './i18n'
 import { runBackHandler } from './lib/backstack'
+import { ensureStorageRestored, maybeScrubLocalStorage, setScrubUiSink, type ScrubUi } from './lib/storageScrub'
 import { focusPageContent } from './lib/tvnav'
 import type { PageId } from './types'
 
@@ -84,7 +85,46 @@ export default function App() {
   const page = useStore((s) => s.page)
   const setSetting = useStore((s) => s.setSetting)
   const t = (k: string) => tr(k, settings.lang)
-  const [showNotice, setShowNotice] = useState(() => !localStorage.getItem('antun-notice-seen'))
+  /**
+   * 公告状态不能直接读 localStorage 初始化：明文清理把整个数据库删掉后，
+   * 存档是异步恢复的（getItem 里等原生取回备份），首帧读到的必然是空值，
+   * 于是每个升级用户都会被重新弹一次公告。改成挂载后等恢复落定再判断。
+   */
+  const [showNotice, setShowNotice] = useState(false)
+  /** 本地存储明文清理状态：working 盖遮罩等重启，manual 提示手动重开 */
+  const [scrubUi, setScrubUi] = useState<ScrubUi>('off')
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      await ensureStorageRestored()
+      if (cancelled) return
+      let seen = '1'
+      try { seen = localStorage.getItem('antun-notice-seen') || '' } catch { /* 存储被禁则不弹 */ }
+      if (!seen) setShowNotice(true)
+    })()
+    return () => { cancelled = true }
+  }, [])
+
+  /**
+   * 启动自检：磁盘上还有旧版本的明文块时自动清理一次（备份 → 遮罩 → 重启）。
+   *
+   * 延后 3.5s 是为了让首屏先画出来 —— 清理会重启进程，太早会把"应用刚打开就消失"
+   * 变成第一印象。正在连接/已连接时跳过：隧道不该为了清理被无谓切断，
+   * 下次启动再补上（状态机是幂等的）。
+   */
+  useEffect(() => {
+    setScrubUiSink(setScrubUi)
+    const timer = window.setTimeout(() => {
+      const c = useStore.getState().conn
+      if (c.connected || c.connecting) return
+      void maybeScrubLocalStorage()
+    }, 3500)
+    return () => {
+      window.clearTimeout(timer)
+      setScrubUiSink(null)
+    }
+  }, [])
 
   const dismissNotice = () => {
     localStorage.setItem('antun-notice-seen', '1')
@@ -165,6 +205,25 @@ export default function App() {
           {page === 'about' && <AboutPage />}
         </div>
       </div>
+
+      {/* 明文清理遮罩：期间禁止任何操作，随后进程自动重启 */}
+      {scrubUi !== 'off' && (
+        <div className="notice-mask scrub-mask">
+          <div className="scrub-box">
+            {scrubUi === 'working' ? <div className="scrub-spin" /> : <div className="scrub-mark">✓</div>}
+            <div className="scrub-title">{t(scrubUi === 'working' ? 'scrubWorking' : 'scrubManual')}</div>
+            <div className="muted scrub-desc">{t(scrubUi === 'working' ? 'scrubWorkingDesc' : 'scrubManualDesc')}</div>
+            {scrubUi === 'manual' && (
+              <button
+                className="btn btn-primary"
+                onClick={() => { void (window as any).AnTunDesktop?.quit?.() }}
+              >
+                {t('scrubClose')}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* 首次启动许可提示（复刻原版启动须知） */}
       {showNotice && (

@@ -139,6 +139,12 @@
     psiphonRegions: function () { return call('psiphonRegions') },
     setPsiphonRegion: function (code) { return call('setPsiphonRegion', { region: code }) },
 
+    // ── 本地存储明文残留清理（1.9.26）─────────────────────────
+    scrubStatus: function () { return call('scrubStatus') },
+    scrubBegin: function (payload) { return call('scrubBegin', { payload: String(payload || '') }) },
+    scrubRestore: function () { return call('scrubRestore') },
+    scrubRestart: function () { return call('scrubRestart') },
+
     // ── 备份与局域网同步 ──────────────────────────────────────
     backupExport: function (payload) { return call('backupExport', { payload: payload }) },
     backupList: function () { return call('backupList') },

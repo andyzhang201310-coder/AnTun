@@ -8,6 +8,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type { SubNode, ConnSnapshot } from './types'
+import type { ScrubStatus } from './lib/storageScrub'
 
 export interface WarpCredential {
   privateKey: string
@@ -293,6 +294,11 @@ declare global {
       isElevated: () => Promise<boolean>
       /** 以管理员身份重启本应用（会退出当前实例） */
       relaunchElevated: () => Promise<void>
+      /** 本地存储明文残留清理：状态 / 备份并标记 / 重启 / 取回备份（1.9.26） */
+      scrubStatus: () => Promise<ScrubStatus>
+      scrubBegin: (payload: string) => Promise<void>
+      scrubRestart: () => Promise<void>
+      scrubRestore: () => Promise<Record<string, string> | null>
     }
     _antunSyncTray?: () => void
   }
@@ -396,5 +402,9 @@ export function initDesktopBridge() {
     revealPath: (path) => invoke<void>('reveal_path', { path }),
     isElevated: () => invoke<boolean>('elevated_status'),
     relaunchElevated: () => invoke<void>('relaunch_elevated'),
+    scrubStatus: () => invoke<ScrubStatus>('scrub_status'),
+    scrubBegin: (payload) => invoke<void>('scrub_begin', { payload }),
+    scrubRestart: () => invoke<void>('scrub_restart'),
+    scrubRestore: () => invoke<Record<string, string> | null>('scrub_restore'),
   }
 }

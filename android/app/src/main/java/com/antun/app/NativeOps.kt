@@ -170,6 +170,16 @@ object NativeOps {
             }
         }
 
+        // ── 本地存储明文残留清理（1.9.26）──────────────────────
+        // 备份 → 标记 → 重启删库 → 下次启动恢复，状态机见 StorageScrub。
+        "scrubStatus" -> StorageScrub.status(activity)
+        "scrubBegin" -> StorageScrub.begin(activity, a.optString("payload"))
+        "scrubRestore" -> StorageScrub.restore(activity)
+        "scrubRestart" -> {
+            StorageScrub.restart(activity)
+            true
+        }
+
         // ── 前端本地存储密钥 ────────────────────────────────────
         // 前端用 WebCrypto AES-GCM 加密 localStorage 里的订阅地址与节点链接；
         // 密钥本身由 SecretStore（AndroidKeyStore）保护，见 storageKey()。

@@ -119,8 +119,42 @@ AES/GCM/NoPadding，IV 与密文拼接后 Base64，前缀同 `ANTUN-ENC1:`。
 | 应用功能 | 订阅节点 51/92 可读（加密存档解密正常）；点击连接 16 秒内「已连接」；设置页显示「本机独享」「本地加密」 |
 | P1 回归 | 断开后 `config.yaml` 不存在 |
 
-> 残余风险：旧版本写进 leveldb 的明文是**逻辑删除**，物理数据块仍留在旧 `.ldb` 里，
-> 需 compaction 或「清除应用数据后重新导入」才会彻底消失。新写入的数据全部是密文。
+> 残余风险：旧版本写进 leveldb 的明文是**逻辑删除**，物理数据块仍留在旧 `.ldb` 里。
+> 1.9.26 起提供「本地存储明文清理」解决（见 4.5）。新写入的数据全部是密文。
+
+### 4.5 明文残留清理（1.9.26）
+
+**问题**：LevelDB 只追加不覆盖。1.9.17 之前写下的明文存档被逻辑删除后，物理块仍留在
+`*.ldb` / `*.log` 里，`grep subscriptionUrl` 能直接翻出订阅地址与节点 UUID
+（实测 1.9.21 设备上 `000005.ldb` 命中）。设置页说「已加密」但磁盘上还有旧明文，
+这个落差必须消掉。
+
+**做法**：删库重建。WebView 运行期间数据库文件被 Chromium 持有句柄，同进程删除无效
+（Linux 上 unlink 后写入落到不可见的 inode，Windows 上直接拒绝），所以拆成两步：
+
+| 阶段 | 桌面（Rust `scrub.rs`） | 安卓（Kotlin `StorageScrub`） |
+|---|---|---|
+| ① 备份 + 标记 | `scrub_begin`：全量 localStorage（已是密文）写 `storage-scrub.bak`（DPAPI），读回校验，状态置 `wipe` | 同左，备份走 `SecretStore`（AndroidKeyStore） |
+| ② 删库 | 新进程在 `Builder` 之前（WebView2 未创建）删整个 `EBWebView` 目录 | 新进程 `MainActivity.onCreate`（WebView 创建前）删整个 `app_webview` 目录 |
+| ③ 恢复 | 前端 `getItem` 里等 `scrub_restore` 取回备份写进新库 | 同左 |
+
+**触发**：启动 3.5s 后原生扫描 `Local Storage` 目录里的明文特征
+（`subscriptionUrl` / `vless://` 等），命中才清理；设置页另有手动入口。
+扫描结果按「目录总大小 + mtime」缓存，不会每次启动都全量读盘。
+
+**重启**：桌面端 `spawn` 自身 + `--elevated-wait-pid`，旧进程退出后新进程再建 WebView2；
+安卓端只结束进程（Android 15 上 `setAlarmClock` 的后台拉起也被 BAL 拒绝，实测 logcat
+无异常但 Activity 没起来），遮罩上提前写明「重新打开即可完成」，状态机幂等，重开必然收敛。
+
+**验收**（MuMu Android 15，1.9.21 → 1.9.26 覆盖安装）：
+
+| 检查项 | 结果 |
+|---|---|
+| 清理前 | `000005.ldb` 命中 `subscriptionUrl`；md5 `45f06f3c…` |
+| 备份 | 96,000 B → `storage-scrub.bak` 128,051 B，前缀 `ANTUN-ENC1:`（Keystore） |
+| 删库 | `pending wipe ok=true path=/data/user/0/com.antun.app/app_webview` |
+| 清理后 | `000005.ldb` md5 `97b8ba8d…`（全新）；`subscriptionUrl` / `vless://` 0 命中 |
+| 数据 | 4 订阅 / 92 节点、已选节点、70/92 测速结果、当前页、公告已读状态全部恢复 |
 
 ## 5. P3：更新清单签名与日志脱敏（1.9.18）
 
@@ -258,4 +292,5 @@ node scripts/sign-update-manifest.cjs --verify core/core-update.json   # 自校�
 1. 内核清单依赖仓库 raw 可达（raw / jsDelivr / ghfast 三路并发），全挂时内核更新不可用；连接与应用更新不受影响；
 2. 内核组件类型在代码里写死 `mihomo` / `psiphon` 两种，新增组件需要同步改 `core_update.rs`；
 3. 安卓 APK 安装包本身的签名未在客户端内二次校验（依赖系统安装器验签）；
-4. 旧版本写进 leveldb 的明文物理块需要 compaction 才会消失（见 4.4 残余风险）。
+4. ~~旧版本写进 leveldb 的明文物理块需要 compaction 才会消失~~ —— 1.9.26 起用「删库重建」
+   解决（见 4.5）：启动时扫描命中即自动清理，设置页也有手动入口。

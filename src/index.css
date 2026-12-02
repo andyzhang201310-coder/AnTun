@@ -115,6 +115,15 @@ a { color: inherit; text-decoration: none; }
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 0 8px; font-size: 10.5px; letter-spacing: .2px;
 }
+/* 版本号 + 更新红点。红点用 inline-block 而不是 flex：电视端 Chromium 66 会丢 flex gap */
+.side-ver-tag { display: inline-flex; align-items: center; }
+.ver-dot {
+  display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--danger); margin-right: 6px; flex: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 18%, transparent);
+}
+/* 66 内核不认识 color-mix，上面那条在电视上会整条失效 —— 补一层纯色描边 */
+html.tv .ver-dot { width: 13px; height: 13px; margin-right: 10px; box-shadow: 0 0 0 3px rgba(220, 38, 38, .18); }
 
 /* 关于页品牌块：与侧栏同理，标题不能被 slogan 的放大规则压过去 */
 .about-brand { display: flex; align-items: center; gap: 16px; }
@@ -1566,6 +1575,34 @@ html.tv .notice-tagline { font-size: 22px; margin-bottom: 24px; }
   line-height: 1.7;
   padding: 14px;
 }
+/* 明文清理遮罩（1.9.26）：只做一件事，视觉上尽量安静，别让人以为出了故障 */
+.scrub-box {
+  display: flex; flex-direction: column; align-items: center;
+  max-width: 440px; padding: 34px 30px; text-align: center;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); box-shadow: var(--shadow-lg);
+}
+.scrub-box > * + * { margin-top: 16px; }
+.scrub-spin {
+  width: 34px; height: 34px; border-radius: 50%;
+  border: 3px solid var(--border); border-top-color: var(--brand);
+  animation: spin 900ms linear infinite;
+}
+.scrub-mark {
+  width: 40px; height: 40px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 20px; font-weight: 700;
+  color: var(--success); background: var(--success-soft);
+}
+.scrub-title { font-size: 16px; font-weight: 700; }
+.scrub-desc { font-size: 12.5px; line-height: 1.7; }
+/* Chromium 66 的 flex gap 会丢，电视侧一律用 margin 兜底（见 MEMORY 里的记录） */
+html.tv .scrub-box { max-width: 900px; padding: 56px 48px; gap: 0; }
+html.tv .scrub-box > * + * { margin-top: 24px; }
+html.tv .scrub-spin { width: 54px; height: 54px; border-width: 5px; }
+html.tv .scrub-mark { width: 64px; height: 64px; font-size: 32px; }
+html.tv .scrub-title { font-size: 32px; }
+html.tv .scrub-desc { font-size: 24px; }
 .scan-card {
   width: 420px;
   max-width: 100%;

@@ -9,6 +9,7 @@ import { useEngine, waitForConnectIdle, runAutoProbeNow } from '../engine/useEng
 import { parseWarpCredential } from '../engine/credential'
 import { regionName } from '../lib/region'
 import { buildBackup, applyBackup, extractUrl, formatBytes, type ImportMode } from '../backup'
+import { runStorageScrub, storageRestoredKeys, storageScrubAvailable } from '../lib/storageScrub'
 import type { CoreComponentStatus, CoreUpdateStatus, RegionOption, DiagReport, CredentialInfo, ShareInfo, BackupFileInfo } from '../desktop'
 
 export function SettingsPage() {
@@ -28,6 +29,12 @@ export function SettingsPage() {
   const [regionMsg, setRegionMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [diag, setDiag] = useState<DiagReport | null>(null)
   const [diagBusy, setDiagBusy] = useState<'dns' | 'ai' | null>(null)
+  // 本地存储明文清理（1.9.26）
+  const [scrubCan] = useState(() => storageScrubAvailable())
+  const [scrubBusy, setScrubBusy] = useState(false)
+  const [scrubMsg, setScrubMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  // 启动时从原生备份恢复了多少项（只读一次，render 里不再调模块函数）
+  const [restoredKeys] = useState(() => storageRestoredKeys())
   // 自动测速选优：手动触发一次时要给出「测了几个 / 选了谁」的即时反馈
   const [probeBusy, setProbeBusy] = useState(false)
   const [probeMsg, setProbeMsg] = useState<string | null>(null)
@@ -853,6 +860,45 @@ export function SettingsPage() {
               </>
             )}
           </>
+        )}
+      </Card>
+
+      {/* 本地存储：订阅与节点链接的密文落盘状态 + 明文残留清理入口 */}
+      <Card title={<><Lock size={16} />{t('cardStorage')}</>}>
+        <div className="card-desc" style={{ marginBottom: 12 }}>{t('storageDesc')}</div>
+        {restoredKeys > 0 && (
+          <div className="msg-line" style={{ marginBottom: 8, color: 'var(--success)' }}>
+            {t('scrubRestored', { n: restoredKeys })}
+          </div>
+        )}
+        <FieldRow
+          title={t('scrubTitle')}
+          desc={scrubCan ? t('scrubDesc') : t('scrubUnsupported')}
+          control={
+            <button
+              className="btn btn-outline btn-sm"
+              disabled={!scrubCan || scrubBusy || store.conn.connected || store.conn.connecting}
+              onClick={async () => {
+                setScrubBusy(true)
+                setScrubMsg(null)
+                try {
+                  await runStorageScrub()
+                  setScrubMsg({ ok: true, text: t('scrubOk') })
+                } catch (e) {
+                  setScrubMsg({ ok: false, text: t('scrubFail', { msg: e instanceof Error ? e.message : String(e) }) })
+                } finally {
+                  setScrubBusy(false)
+                }
+              }}
+            >
+              <Lock size={14} />{scrubBusy ? t('scrubBusy') : t('scrubBtn')}
+            </button>
+          }
+        />
+        {scrubMsg && (
+          <div className="msg-line" style={{ marginTop: 8, color: scrubMsg.ok ? 'var(--success)' : 'var(--danger)' }}>
+            {scrubMsg.text}
+          </div>
         )}
       </Card>
 

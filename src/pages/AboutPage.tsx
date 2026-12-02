@@ -5,6 +5,7 @@ import { engineDisconnect } from '../engine/useEngine'
 import { tr } from '../i18n'
 import { Card } from '../components/ui'
 import { formatBytes } from '../backup'
+import { setAppUpdateBadge } from '../lib/appUpdateBadge'
 import type { AppInfo, AppUpdateInfo, AppUpdateProgress } from '../desktop'
 
 const LINKS = [
@@ -66,6 +67,8 @@ export function AboutPage() {
     try {
       const info: AppUpdateInfo = await desk.appUpdateCheck()
       setAppUpdate(info)
+      // 手动检查的结果同步给侧栏小红点：否则「关于」页说已是最新、左下角还亮着红点
+      setAppUpdateBadge(info)
       if (!silent) {
         setAppMsg({ ok: true, text: info.available ? t('appUpdateAvailable', { v: info.latestVersion }) : t('appUpdateNone') })
       }

@@ -79,6 +79,11 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // 本地存储明文清理：上次「备份 → 重启」已完成时在这里删掉 WebView 数据目录。
+        // 必须早于 WebView 创建（下方 `WebView(this)`），否则 leveldb 文件被打开，
+        // 删除只会 unlink 掉目录项，数据仍写进不可见的 inode。
+        StorageScrub.applyPendingWipe(this)
+
         assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()

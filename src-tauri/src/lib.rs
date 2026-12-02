@@ -10,6 +10,7 @@ mod net_diag;
 mod node_test;
 mod psiphon;
 mod redact;
+mod scrub;
 mod subscription;
 mod sync;
 mod vault;
@@ -98,6 +99,7 @@ pub fn run() {
     // （表现为「点了以管理员身份重启，应用没起来」）。同理，WebView2 的用户数据目录也要等
     // 旧进程释放后才能复用。
     core::install_panic_log();
+
     if let Some(pid) = core::pending_relaunch_pid() {
         core::boot_log(&format!(
             "relaunch start pid={} wait_for={} elevated_arg={}",
@@ -108,6 +110,10 @@ pub fn run() {
         core::wait_for_process_exit(pid, std::time::Duration::from_secs(10));
         core::boot_log("relaunch wait done");
     }
+
+    // 上次「备份-重启-删库」流程若没走完（用户强杀/重启失败），在这里补删。
+    // 必须在 Builder 之前（WebView2 尚未创建、旧进程也已退出），否则数据目录还有句柄占用。
+    scrub::apply_pending_wipe();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -172,7 +178,11 @@ pub fn run() {
             sync::backup_export,
             sync::backup_list,
             sync::backup_read,
-            sync::reveal_path
+            sync::reveal_path,
+            scrub::scrub_status,
+            scrub::scrub_begin,
+            scrub::scrub_restore,
+            scrub::scrub_restart
         ])
         .setup(|app| {
             // 上次异常退出若留下代理快照，先还原，避免系统代理指向已死的本地端口
