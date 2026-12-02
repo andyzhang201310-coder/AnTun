@@ -93,9 +93,16 @@ class CoreVpnService : VpnService() {
 
         if (v4.isEmpty()) throw IllegalArgumentException("WARP 凭证缺少 IPv4 地址")
 
+        // 广告拦截规则：前端开关随 net.adBlock 一起传下来，与桌面端同一份清单
+        val adRules = if (req.optJSONObject("net")?.optBoolean("adBlock", false) == true) {
+            AdBlock.rules(this)
+        } else {
+            ""
+        }
+
         // 先把配置渲染一遍（fd 用占位值）：配置有问题应当在建 TUN 之前就失败，
         // 避免白弹一次授权、白建一条隧道。
-        CoreConfig.render(req, 1, "preflight")
+        CoreConfig.render(req, 1, "preflight", adRules)
 
         val builder = Builder()
             .setSession("AnTun")
@@ -134,7 +141,7 @@ class CoreVpnService : VpnService() {
         CoreRest.secret = apiSecret
 
         val cfg = File(filesDir, "antun/config.yaml").apply { parentFile?.mkdirs() }
-        cfg.writeText(CoreConfig.render(req, fd, apiSecret))
+        cfg.writeText(CoreConfig.render(req, fd, apiSecret, adRules))
 
         Log.i(TAG, "starting core: api=$apiPort fd=$fd mtu=$mtu")
         if (NativeCore.start(cfg.absolutePath) != 0) {

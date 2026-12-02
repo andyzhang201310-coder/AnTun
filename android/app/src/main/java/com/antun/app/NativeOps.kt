@@ -307,8 +307,17 @@ object NativeOps {
             null
         }
 
+        // 规则页「内置 N 条域名」的条数：与桌面端同一份清单，读 assets 即可
+        "adBlockInfo" -> {
+            val all = AdBlock.domains(activity)
+            JSONObject().apply {
+                put("count", all.size)
+                put("samples", org.json.JSONArray(all.take(6)))
+            }
+        }
+
         // ── 尚未接入 ────────────────────────────────────────────
-        "netDiagnose", "adBlockInfo", "appIcon" ->
+        "netDiagnose", "appIcon" ->
             throw BridgeUnsupported(pending(method))
 
         // 二维码/局域网链接导入：桌面端「分享」起的是一台临时 HTTP 服务，

@@ -1,0 +1,191 @@
+# AnTun 广告 / 追踪域名清单（桌面 Rust 与 Android Kotlin 共用同一份）
+# 一行一个后缀，命中即 REJECT；# 开头是注释。
+#
+# 选词原则：只收纯广告 / 纯追踪域名。
+#  - 不收任何内容分发（CDN、图床、视频）域名，否则会把正常页面打死；
+#  - 不收登录 / 取数这类拦掉就坏功能的域名；
+#  - googlevideo.com / ytimg.com / gstatic.com 绝对不能进清单。
+
+# ── AD_EXCHANGE
+# 广告交易 / DSP / SSP / 原生广告平台
+adnxs.com
+adsrvr.org
+rubiconproject.com
+pubmatic.com
+openx.net
+casalemedia.com
+criteo.com
+criteo.net
+taboola.com
+outbrain.com
+mgid.com
+revcontent.com
+zedo.com
+advertising.com
+adtechus.com
+atwola.com
+yieldmo.com
+sharethrough.com
+triplelift.com
+33across.com
+bidswitch.net
+contextweb.com
+gumgum.com
+indexww.com
+inmobi.com
+smartadserver.com
+serving-sys.com
+sizmek.com
+spotxchange.com
+teads.tv
+tremorhub.com
+undertone.com
+sovrn.com
+lijit.com
+rfihub.com
+turn.com
+sitescout.com
+simpli.fi
+owneriq.net
+narrative.io
+
+# ── AD_TRACKING
+# 用户画像 / 监测 / 统计（跨站追踪像素、DMP）
+scorecardresearch.com
+quantserve.com
+moatads.com
+demdex.net
+omtrdc.net
+everesttech.net
+krxd.net
+mathtag.com
+ml314.com
+exelator.com
+bluekai.com
+adsymptotic.com
+agkn.com
+rlcdn.com
+tapad.com
+liadm.com
+crwdcntrl.net
+eyeota.net
+zeotap.com
+
+# ── AD_MOBILE
+# 移动端广告 SDK
+adcolony.com
+applovin.com
+chartboost.com
+ironsrc.com
+supersonicads.com
+unityads.unity3d.com
+mopub.com
+fyber.com
+digitalturbine.com
+inner-active.mobi
+tapjoy.com
+heyzap.com
+startapp.com
+vungle.com
+mintegral.com
+mobvista.com
+pangle.io
+adsmoloco.com
+liftoff.io
+appnext.com
+smaato.com
+start.io
+
+# ── AD_ATTRIBUTION
+# 归因 / 增长分析（广告投放的配套追踪，拦掉不影响应用功能）
+appsflyer.com
+adjust.com
+branch.io
+kochava.com
+singular.net
+mixpanel.com
+amplitude.com
+segment.io
+hotjar.com
+fullstory.com
+mouseflow.com
+smartlook.com
+inspectlet.com
+adroll.com
+
+# ── AD_POPUP
+# 弹窗 / 跳转类广告联盟
+adsterra.com
+propellerads.com
+popads.net
+popcash.net
+exoclick.com
+juicyads.com
+trafficjunky.com
+adcash.com
+clickadu.com
+hilltopads.net
+
+# ── AD_BIGTECH
+# 大厂自有广告与统计域（Google / 微软 / 亚马逊 / 社交平台投放后台）
+doubleclick.net
+googleadservices.com
+googlesyndication.com
+google-analytics.com
+googletagservices.com
+googletagmanager.com
+2mdn.net
+adservice.google.com
+admob.com
+app-measurement.com
+bat.bing.com
+clarity.ms
+msads.net
+ads.msn.com
+amazon-adsystem.com
+assoc-amazon.com
+ads.linkedin.com
+ads.pinterest.com
+ads.reddit.com
+ads.tiktok.com
+analytics.tiktok.com
+ads.yahoo.com
+gemini.yahoo.com
+adserver.yahoo.com
+
+# ── AD_CTV
+# 电视 / 流媒体广告链路。 Android TV 上的影视应用大多用 IMA SDK（`imasdk.googleapis.com`）拉 VAST 广告单， 再交给这几家 CTV 广告服务器（FreeWheel / SpringServe / Innovid / Yume / BrightLine） 拼接素材。拦掉这一层，应用里的贴片、角标和「跳过广告」前的加载都能直接失败， 播放器多数会跳过广告位继续正片。 注意：**YouTube 应用自身的贴片广告不在其中**。它的广告是服务端缝进视频流的 （SSAI），与正片走同一个 `*.googlevideo.com` 域名和同一条连接，域名级规则 无法拆分，拦掉就是连正片一起没了。这里只处理「广告素材单独取一次」的场景。
+imasdk.googleapis.com
+freewheel.tv
+springserve.com
+innovid.com
+yume.com
+brightline.tv
+adsafeprotected.com
+doubleverify.com
+imrworldwide.com
+adap.tv
+
+# ── AD_CN
+# 国内广告监测 / 统计域
+umeng.com
+umengcloud.com
+umeng.co
+cnzz.com
+talkingdata.com
+talkingdata.net
+growingio.com
+sensorsdata.cn
+miaozhen.com
+admaster.com.cn
+irs01.com
+irs01.net
+tanx.com
+pos.baidu.com
+hm.baidu.com
+cpro.baidu.com
+cbjs.baidu.com
+gdt.qq.com
+alimama.com
+51.la
+hmcdn.baidu.com

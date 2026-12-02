@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Star, Trash2, Timer, Gauge, Search, ArrowRight, Download, Check, X, Loader,
 } from 'lucide-react'
@@ -9,9 +9,8 @@ import { Card, formatRate } from '../components/ui'
 import { Flag } from '../components/Flag'
 import { codeFromNode, displayNodeName } from '../lib/region'
 import { delayClass, speedClass } from '../lib/stat'
-import type { SavedNode, SubNode, NodeStat, Settings } from '../types'
-
-const desk = () => (window as any).AnTunDesktop as any
+import { startNodeTest, stopNodeTest, useNodeTest, clearNodeTestMsg } from '../lib/nodeTestTask'
+import type { SavedNode, SubNode, Settings } from '../types'
 
 /** 收藏项转成测速后端认识的节点形状（nodeTestStart 吃的是 SubNode） */
 function toSubNode(n: SavedNode): SubNode {
@@ -38,13 +37,16 @@ export function SavedPage() {
   const sortKey = settings.savedSort
   const setSortKey = (v: Settings['savedSort']) => store.setSetting('savedSort', v)
 
-  const [testing, setTesting] = useState(false)
-  const [progress, setProgress] = useState({ done: 0, total: 0 })
+  /** 测速任务状态来自模块级单例：本页切走即卸载，任务与进度不能跟着消失 */
+  const testTask = useNodeTest()
+  const testing = testTask.running && testTask.scope === 'saved'
+  const progress = testTask.running ? { done: testTask.done, total: testTask.total } : { done: 0, total: 0 }
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  /** 测速任务的提示优先（它挂在模块上，切页回来还在） */
+  const shownMsg = (testTask.scope === 'saved' ? testTask.msg : null) ?? msg
   const [sel, setSel] = useState<string[]>([])
   const [importOpen, setImportOpen] = useState(false)
   const [importSel, setImportSel] = useState<string[]>([])
-  const abortRef = useRef(false)
 
   const list = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -75,54 +77,30 @@ export function SavedPage() {
   const toggle = (id: string) => setSel((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id])
   const allSelected = list.length > 0 && list.every((n) => sel.includes(n.id))
 
-  /** 测延迟 / 测速：ids 为空表示对当前筛选结果全测 */
-  const runTest = async (ids: string[] | null, withSpeed: boolean) => {
-    const d = desk()
-    if (!d?.isDesktop) {
-      setMsg({ ok: false, text: t('savedNeedDesktop') })
-      return
-    }
-    if (testing) return
+  /** 测延迟 / 测速：ids 为空表示对当前筛选结果全测。循环在 lib/nodeTestTask，切页不中断 */
+  const runTest = (ids: string[] | null, withSpeed: boolean) => {
     const pool = ids ? savedNodes.filter((n) => ids.includes(n.id)) : list
     if (!pool.length) return
-    abortRef.current = false
-    setTesting(true)
     setMsg(null)
-    setProgress({ done: 0, total: pool.length })
-    try {
-      await d.nodeTestStart(pool.map(toSubNode))
-      const delays: NodeStat[] = await d.nodeTestDelay()
-      store.updateSavedStats(delays || [])
-      setProgress({ done: (delays || []).length, total: pool.length })
-      if (withSpeed && !abortRef.current) {
-        const reachable = (delays || []).filter((x) => x.delay > 0).map((x) => x.id)
-        const targets = reachable.length ? reachable : pool.map((x) => x.id)
-        // 3 路一批，避免互相抢带宽导致数值偏低
-        for (let i = 0; i < targets.length; i += 3) {
-          if (abortRef.current) break
-          const part = targets.slice(i, i + 3)
-          const res: NodeStat[] = await d.nodeTestSpeed(part, 6, part.length)
-          store.updateSavedStats(res || [])
-          setProgress({ done: Math.min((delays || []).length + i + part.length, pool.length), total: pool.length })
-        }
-      }
-      const ok = (delays || []).filter((x) => x.delay > 0).length
-      store.log('INFO', `saved node test: ${ok}/${pool.length} reachable`)
-      setMsg({ ok: true, text: abortRef.current ? t('testStop') : t('nodeTestDone') })
-    } catch (e: any) {
-      const text = e?.message || String(e)
-      setMsg({ ok: false, text: `${t('nodeTestFailed')}: ${text}` })
-      store.log('ERROR', `saved node test failed: ${text}`)
-    } finally {
-      try { await d.nodeTestStop() } catch { /* 核心可能已退出 */ }
-      setTesting(false)
-      setProgress({ done: 0, total: 0 })
-    }
+    clearNodeTestMsg()
+    void startNodeTest({
+      scope: 'saved',
+      nodes: pool.map(toSubNode),
+      withSpeed,
+      // 3 路一批，避免互相抢带宽导致数值偏低
+      speedBatch: 3,
+      applyDelays: (stats) => store.updateSavedStats(stats),
+      applySpeed: (stats) => store.updateSavedStats(stats),
+      onFinished: ({ reachable, total, aborted }) => {
+        if (aborted) return
+        store.log('INFO', `saved node test: ${reachable}/${total} reachable`)
+      },
+    })
   }
 
   const stopTest = () => {
-    abortRef.current = true
-    try { void desk()?.nodeTestStop?.() } catch { /* ignore */ }
+    setMsg(null)
+    stopNodeTest()
   }
 
   const useNode = async (n: SavedNode) => {
@@ -223,9 +201,9 @@ export function SavedPage() {
             </div>
           </>
         )}
-        {msg && (
-          <div className={`test-msg ${msg.ok ? 'ok' : 'bad'}`}>
-            {msg.ok ? <Check size={13} /> : <X size={13} />}{msg.text}
+        {shownMsg && (
+          <div className={`test-msg ${shownMsg.ok ? 'ok' : 'bad'}`}>
+            {shownMsg.ok ? <Check size={13} /> : <X size={13} />}{shownMsg.text}
           </div>
         )}
 

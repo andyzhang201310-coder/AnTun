@@ -19,7 +19,12 @@ object CoreConfig {
 
     class Unsupported(message: String) : RuntimeException(message)
 
-    fun render(req: JSONObject, tunFd: Int, apiSecret: String): String {
+    /**
+     * @param adRules 广告拦截规则行（`AdBlock.rules(context)` 的产物）。
+     *   由调用方注入而不是在这里读 assets：本对象是不带 Context 的纯渲染器，
+     *   预检（preflight）与真正连接用的是同一份规则，避免两处口径不同。
+     */
+    fun render(req: JSONObject, tunFd: Int, apiSecret: String, adRules: String = ""): String {
         val protocol = req.optString("protocol", "wg").lowercase()
         if (protocol != "wg" && protocol != "awg") {
             throw Unsupported("Android 版暂不支持协议「$protocol」，当前仅支持 WireGuard / AWG")
@@ -86,6 +91,9 @@ object CoreConfig {
             appendLine("    proxies: ['$outbound']")
             appendLine()
             appendLine("rules:")
+            // 广告/追踪域名在 MATCH 之前判 REJECT：顺序不能反，否则会被 MATCH 全吃掉。
+            // 这条链路原来只有桌面端有，安卓配置里恒为 `MATCH,PROXY`，开关点了没用。
+            if (adRules.isNotEmpty()) append(adRules)
             appendLine("  - MATCH,PROXY")
             appendLine()
             append(dns)

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Layers, Link2, RefreshCw, Trash2, Check, AlertCircle, ArrowRight, Zap, Timer, Square, Gauge, Star } from 'lucide-react'
 import { useStore, newId } from '../store'
 import { tr } from '../i18n'
@@ -7,7 +7,8 @@ import { Flag } from '../components/Flag'
 import { codeFromNode, displayNodeName } from '../lib/region'
 import { parseSubscription } from '../engine/subscription'
 import { delayClass, speedClass } from '../lib/stat'
-import type { Subscription, SubNode, NodeStat } from '../types'
+import { startNodeTest, stopNodeTest, useNodeTest, clearNodeTestMsg } from '../lib/nodeTestTask'
+import type { Subscription, SubNode } from '../types'
 
 export function ModesPage() {
   const store = useStore()
@@ -23,13 +24,17 @@ export function ModesPage() {
   /** 刷新结果必须显示在订阅列表卡片里 —— 原来只有页面上方的导入区有提示，
       点列表里的刷新按钮后什么都看不到，看着像「点了没反应」 */
   const [listMsg, setListMsg] = useState<{ ok: boolean; text: string } | null>(null)
-  const [testing, setTesting] = useState(false)
-  const [progress, setProgress] = useState({ done: 0, total: 0 })
+  /** 测速任务状态来自模块级单例（src/lib/nodeTestTask.ts）：
+      本页是条件渲染的，切页即卸载，任务与进度都不能随组件一起消失。 */
+  const testTask = useNodeTest()
+  const testing = testTask.running && testTask.scope === 'sub'
+  const progress = testTask.running ? { done: testTask.done, total: testTask.total } : { done: 0, total: 0 }
   const [testMsg, setTestMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  /** 测速区的提示：任务自己的提示优先，其次是收藏/其它操作的回执 */
+  const shownTestMsg = (testTask.scope === 'sub' ? testTask.msg : null) ?? testMsg
   // 排序存进设置：本页是条件渲染的，切页即卸载，组件内 state 会被重置成默认顺序
   const sortKey = s.subSort
   const setSortKey = (v: 'default' | 'delay' | 'speed') => store.setSetting('subSort', v)
-  const abortRef = useRef(false)
 
   /** 订阅节点测速要临时占用内核（Android 只有一个嵌入内核，没有桌面那种独立进程） */
   const isAndroid = /Android/i.test(navigator.userAgent)
@@ -152,99 +157,38 @@ export function ModesPage() {
     setListMsg(null)
   }
 
-  // 离开页面时确保测速核心被杀掉，避免孤儿进程
-  useEffect(() => () => { void desk?.nodeTestStop?.().catch(() => {}) }, [desk])
-
+  /** 停止测速：任务挂在模块上，这里只是转发（页面卸载也不会杀掉内核） */
   const stopTest = () => {
-    // 立刻回一句「正在停止」：测速内核可能要等当前这一批请求返回，
-    // 期间按钮仍显示「停止测速」，不给反馈会被当成没点上。
-    setTestMsg({ ok: true, text: t('testStopping') })
-    abortRef.current = true
-    void desk?.nodeTestStop?.().catch(() => {})
+    setTestMsg(null)
+    stopNodeTest()
   }
 
-  /** 一键测速：先并发测延迟，再按批并发测下载速度（每批 3 个，避免互相抢带宽） */
-  const runTest = async (withSpeed: boolean) => {
-    if (!desk?.isDesktop) {
-      setTestMsg({ ok: false, text: t('desktopOnly') })
-      return
-    }
-    if (testing) return
-    if (!subNodes.length) {
-      setTestMsg({ ok: false, text: t('nodeTestEmpty') })
-      return
-    }
-    // Android 只有一个嵌入内核，测速会临时替换它的配置 —— 已连接时这么做等于直接断线
-    if (isAndroid && (connected || connecting)) {
-      setTestMsg({ ok: false, text: t('speedTestNeedIdle') })
-      return
-    }
-    abortRef.current = false
-    setTesting(true)
+  /**
+   * 一键测速：先并发测延迟，再按批并发测下载速度（每批 4 个，避免互相抢带宽）。
+   * 真正的循环在 src/lib/nodeTestTask.ts —— 本页卸载（切页）不会中断任务，
+   * 回来时按钮仍是「测试中」、进度条接着走。
+   */
+  const runTest = (withSpeed: boolean) => {
     setTestMsg(null)
-    setProgress({ done: 0, total: subNodes.length })
-    let speedReady = true
-    try {
-      const start = await desk.nodeTestStart(subNodes)
-      if (start?.skipped?.length) {
-        store.mergeNodeStats(start.skipped.map((id: string) => ({ id, delay: -1, speed: 0, bytes: 0, error: t('nodeCfgRejected') })))
-      }
-      // Android 会回报 speed=false：测速内核没起来时只有延迟，不要假装在测速度
-      speedReady = start?.speed !== false
-      const delays: NodeStat[] = await desk.nodeTestDelay()
-      store.mergeNodeStats(delays || [])
-      setProgress({ done: (delays || []).length, total: subNodes.length })
-      const reachable = (delays || []).filter((d) => d.delay > 0)
-      store.log('INFO', `node test delay: ${reachable.length}/${(delays || []).length} reachable`)
-      if (withSpeed && speedReady && !abortRef.current) {
-        const list = (reachable.length ? reachable : delays || []).map((d) => d.id)
-        // 与原生侧测速线程数一致：4 路并发下载，再多就互相抢带宽反而测不准
-        const batch = 4
-        let done = 0
-        // 速度阶段单独计数：否则进度条会一直停在「76/76」，看起来像卡死
-        setProgress({ done: 0, total: list.length })
-        for (let i = 0; i < list.length; i += batch) {
-          if (abortRef.current) break
-          const part = list.slice(i, i + batch)
-          const res: NodeStat[] = await desk.nodeTestSpeed(part, 6, part.length)
-          // 速度阶段回的是 delay=-1：原样合并会把上一阶段测好的延迟抹成「—」，
-          // 所以这里把已有延迟补回去（只补不回退）
-          const prevStats = useStore.getState().nodeStats
-          store.mergeNodeStats((res || []).map((r) => ({
-            ...r,
-            delay: r.delay > 0 ? r.delay : (prevStats[r.id]?.delay ?? r.delay),
-          })))
-          done += part.length
-          setProgress({ done, total: list.length })
+    clearNodeTestMsg()
+    void startNodeTest({
+      scope: 'sub',
+      nodes: subNodes,
+      withSpeed,
+      speedBatch: 4,
+      applyDelays: (stats) => store.mergeNodeStats(stats),
+      applySpeed: (stats) => store.mergeNodeStats(stats),
+      // Android 只有一个嵌入内核，测速会临时替换它的配置 —— 已连接时这么做等于直接断线
+      precheck: () => (isAndroid && (connected || connecting) ? t('speedTestNeedIdle') : null),
+      onFinished: ({ reachable, total, aborted, speedReady }) => {
+        if (aborted) return
+        if (withSpeed && !speedReady) {
+          store.addHistory(`node test: ${reachable}/${total} reachable (delay only)`)
+        } else {
+          store.addHistory(`node test: ${reachable}/${total} reachable`)
         }
-      }
-      if (abortRef.current) {
-        setTestMsg({ ok: true, text: t('testStopped') })
-        store.log('INFO', 'node test aborted by user')
-      } else if (withSpeed && !speedReady) {
-        // 内核没起来就别显示「完成」，否则用户会以为速度那列空白是节点的问题
-        setTestMsg({ ok: false, text: t('speedTestUnavailable') })
-        store.addHistory(`node test: ${reachable.length}/${subNodes.length} reachable (delay only)`)
-      } else {
-        setTestMsg({ ok: true, text: t('nodeTestDone') })
-        store.addHistory(`node test: ${reachable.length}/${subNodes.length} reachable`)
-      }
-    } catch (e: any) {
-      // 用户点了「停止测速」：内核已被杀，在途的 REST 请求 / curl 必然失败。
-      // 这不是错误，不能拿「测速失败：测速会话未启动」去吓用户。
-      if (abortRef.current) {
-        setTestMsg({ ok: true, text: t('testStopped') })
-        store.log('INFO', 'node test aborted by user')
-      } else {
-        const text = e?.message || String(e)
-        setTestMsg({ ok: false, text: `${t('nodeTestFailed')}: ${text}` })
-        store.log('ERROR', `node test failed: ${text}`)
-      }
-    } finally {
-      try { await desk?.nodeTestStop?.() } catch { /* ignore */ }
-      setTesting(false)
-      setProgress({ done: 0, total: 0 })
-    }
+      },
+    })
   }
 
   const nodeList = useMemo<SubNode[]>(() => {
@@ -435,9 +379,9 @@ export function ModesPage() {
             {testing && progress.total > 0 && (
               <div className="test-progress"><i style={{ width: `${Math.round((progress.done / progress.total) * 100)}%` }} /></div>
             )}
-            {testMsg && (
-              <div className="test-msg" style={{ color: testMsg.ok ? 'var(--success)' : 'var(--danger)' }}>
-                {testMsg.ok ? <Check size={13} /> : <AlertCircle size={13} />}{testMsg.text}
+            {shownTestMsg && (
+              <div className="test-msg" style={{ color: shownTestMsg.ok ? 'var(--success)' : 'var(--danger)' }}>
+                {shownTestMsg.ok ? <Check size={13} /> : <AlertCircle size={13} />}{shownTestMsg.text}
               </div>
             )}
             <div className="hscroll">
