@@ -6,8 +6,8 @@ import android.content.Context
  * 广告 / 追踪域名清单（Android）。
  *
  * 清单本体是 `assets/adblock-domains.txt`，与桌面端 `src-tauri/src/adblock.rs`
- * 编译期内联的是**同一个文件** —— 之前只有 Rust 侧有这份清单，安卓的配置里
- * 压根没有规则，开关等于摆设。
+ * 编译期内联的是**同一个文件**。两端都渲染成 inline rule-provider：
+ * 仍然零网络依赖，但 rules 表里只留一条 `RULE-SET,adblock,REJECT`。
  *
  * 放 assets 而不是硬编码字符串：换清单不用改代码，也免得两端各抄一份慢慢走散。
  * 解析结果按进程缓存在内存里（清单 160 条左右，读一次就够）。
@@ -15,6 +15,7 @@ import android.content.Context
 object AdBlock {
 
     private const val ASSET = "adblock-domains.txt"
+    const val RULE_LINE = "  - RULE-SET,adblock,REJECT\n"
     private var cached: List<String>? = null
 
     /** 读取并缓存域名列表；读不到就当空（连接照常，只是不拦广告） */
@@ -31,11 +32,18 @@ object AdBlock {
         return list
     }
 
-    /** 渲染成 mihomo 规则行（带两空格缩进与换行，直接拼进配置的 rules 段） */
-    fun rules(context: Context): String {
-        val sb = StringBuilder()
+    /**
+     * 渲染成 mihomo 的 inline rule-provider（顶层 `rule-providers:` 段）。
+     *
+     * `behavior: domain` 按 domain / 子域匹配，与原来的 DOMAIN-SUFFIX 语义一致；
+     * payload 直接内联，内核启动时不需要额外读文件或联网。
+     */
+    fun provider(context: Context): String {
+        val sb = StringBuilder(
+            "rule-providers:\n  adblock:\n    type: inline\n    behavior: domain\n    payload:\n",
+        )
         for (d in domains(context)) {
-            sb.append("  - DOMAIN-SUFFIX,").append(d).append(",REJECT\n")
+            sb.append("      - ").append(d).append('\n')
         }
         return sb.toString()
     }

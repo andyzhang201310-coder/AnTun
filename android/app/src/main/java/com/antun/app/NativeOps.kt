@@ -335,8 +335,13 @@ object NativeOps {
             }
         }
 
+        // 网络诊断：经本地混合端口跑 DNS 泄漏 / AI 站点可达性检测，
+        // 口径与桌面端 net_diag.rs 一致（见 NetDiag.kt）。
+        "netDiagnose" ->
+            NetDiag.run(a.optInt("port", 7890), a.optString("kind", "dns"))
+
         // ── 尚未接入 ────────────────────────────────────────────
-        "netDiagnose", "appIcon" ->
+        "appIcon" ->
             throw BridgeUnsupported(pending(method))
 
         // 二维码/局域网链接导入：桌面端「分享」起的是一台临时 HTTP 服务，

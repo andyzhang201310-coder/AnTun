@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- 通知栏小图标只取 alpha：必须是纯白单色剪影，不能再用彩色启动图。 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M12,2 L22,22 H17.4 L15.4,17.6 H8.6 L6.6,22 H2 Z M9.9,14 H14.1 L12,9.3 Z" />
+</vector>

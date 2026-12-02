@@ -93,9 +93,10 @@ class CoreVpnService : VpnService() {
 
         if (v4.isEmpty()) throw IllegalArgumentException("WARP 凭证缺少 IPv4 地址")
 
-        // 广告拦截规则：前端开关随 net.adBlock 一起传下来，与桌面端同一份清单
-        val adRules = if (req.optJSONObject("net")?.optBoolean("adBlock", false) == true) {
-            AdBlock.rules(this)
+        // 广告拦截：前端开关随 net.adBlock 一起传下来，与桌面端同一份清单；
+        // 渲染成 inline rule-provider，rules 只引用一次 RULE-SET。
+        val adProvider = if (req.optJSONObject("net")?.optBoolean("adBlock", false) == true) {
+            AdBlock.provider(this)
         } else {
             ""
         }
@@ -108,7 +109,7 @@ class CoreVpnService : VpnService() {
 
         // 先把配置渲染一遍（fd 用占位值）：配置有问题应当在建 TUN 之前就失败，
         // 避免白弹一次授权、白建一条隧道。
-        CoreConfig.render(req, 1, "preflight", adRules, cnRules, cnDomains)
+        CoreConfig.render(req, 1, "preflight", adProvider, cnRules, cnDomains)
 
         val builder = Builder()
             .setSession("AnTun")
@@ -147,7 +148,7 @@ class CoreVpnService : VpnService() {
         CoreRest.secret = apiSecret
 
         val cfg = File(filesDir, "antun/config.yaml").apply { parentFile?.mkdirs() }
-        cfg.writeText(CoreConfig.render(req, fd, apiSecret, adRules, cnRules, cnDomains))
+        cfg.writeText(CoreConfig.render(req, fd, apiSecret, adProvider, cnRules, cnDomains))
 
         Log.i(TAG, "starting core: api=$apiPort fd=$fd mtu=$mtu")
         if (NativeCore.start(cfg.absolutePath) != 0) {
@@ -293,7 +294,9 @@ class CoreVpnService : VpnService() {
             PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher)
+            // 通知栏只取图标的 alpha 通道；用彩色启动图会显示成一个白方块。
+            // ic_stat_antun 是 24dp 纯白 A 字剪影，专供 smallIcon。
+            .setSmallIcon(R.drawable.ic_stat_antun)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
             .setContentIntent(open)

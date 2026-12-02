@@ -24,7 +24,7 @@ object CoreConfig {
     class Unsupported(message: String) : RuntimeException(message)
 
     /**
-     * @param adRules 广告拦截规则行（`AdBlock.rules(context)` 的产物）。
+     * @param adProvider 广告拦截的 inline rule-provider 段（`AdBlock.provider(context)` 的产物）。
      *   由调用方注入而不是在这里读 assets：本对象是不带 Context 的纯渲染器，
      *   预检（preflight）与真正连接用的是同一份规则，避免两处口径不同。
      * @param cnRules 国内直连规则行（`CnDirect.rules(context)` 的产物），
@@ -36,7 +36,7 @@ object CoreConfig {
         req: JSONObject,
         tunFd: Int,
         apiSecret: String,
-        adRules: String = "",
+        adProvider: String = "",
         cnRules: String = "",
         cnDomains: List<String> = emptyList(),
     ): String {
@@ -94,6 +94,11 @@ object CoreConfig {
             appendLine("external-controller: 127.0.0.1:$apiPort")
             appendLine("secret: \"$apiSecret\"")
             appendLine()
+            // 广告拦截：inline rule-provider 定义在 rules 之前；rules 里只留一条 RULE-SET。
+            if (adProvider.isNotEmpty()) {
+                append(adProvider)
+                appendLine()
+            }
             appendLine("proxies:")
             // 节点作为 WARP 的前置时排在前面：dialer-proxy 允许前向引用，但把被依赖的放前面更好读
             if (front != null && !nodeExit) {
@@ -112,8 +117,8 @@ object CoreConfig {
             appendLine()
             appendLine("rules:")
             // 广告/追踪域名在 MATCH 之前判 REJECT：顺序不能反，否则会被 MATCH 全吃掉。
-            // 这条链路原来只有桌面端有，安卓配置里恒为 `MATCH,PROXY`，开关点了没用。
-            if (adRules.isNotEmpty()) append(adRules)
+            // provider 已在上面定义，这里只引用一次，不再逐条铺 DOMAIN-SUFFIX。
+            if (adProvider.isNotEmpty()) append(AdBlock.RULE_LINE)
             // 国内直连：内置域名清单直接出局（清单与桌面端同一份）。
             // 放在广告规则之后 —— 广告命中要能先被拦掉；两者都必须在 MATCH 之前。
             if (cnDirect && cnRules.isNotEmpty()) {

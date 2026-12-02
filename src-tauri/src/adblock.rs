@@ -5,9 +5,10 @@
 //! 之前只把这个清单写进了 Rust，结果「广告拦截」开关在安卓上一直是个摆设 ——
 //! 配置里只有 `MATCH,PROXY`。现在两端读同一个文件，不会再各写一份走散。
 //!
-//! 为什么用内置静态清单而不是 rule-provider：本项目的前提是核心按需下载、离线可用。
-//! 远程 mrs/srs 规则集要联网拉取，首次连接或断网时会失败（内核甚至直接起不来），
-//! 还会拖动启动耗时；静态清单写进配置，核心启动即可用，没有额外网络依赖。
+//! 为什么用 inline rule-provider 而不是远程 mrs/srs：本项目的前提是核心按需下载、
+//! 离线可用。远程规则集要联网拉取，首次连接或断网时会失败（内核甚至直接起不来）。
+//! `type: inline` 把 payload 写进配置，仍然零网络依赖，但规则表里只留一条
+//! `RULE-SET,adblock,REJECT`，避免一百多条 DOMAIN-SUFFIX 逐条参与匹配与日志输出。
 //!
 //! 选词原则（清单文件头也写了一份）：
 //!  - 只收「纯广告 / 纯追踪」的域名，不收内容分发（CDN、图床、视频），否则会把页面打死；
@@ -35,13 +36,23 @@ pub fn domains() -> Vec<&'static str> {
     v
 }
 
-/// 渲染成 mihomo 规则行（每行自带两空格缩进和换行，方便直接拼进模板）
-pub fn rules() -> String {
-    let mut s = String::new();
+/// 渲染成 mihomo 的 inline rule-provider（顶层 `rule-providers:` 段，直接拼进配置）。
+///
+/// 用 `behavior: domain`：payload 里写裸域名，内核按 domain / 子域匹配，
+/// 与原来的 `DOMAIN-SUFFIX` 语义一致，但规则表只保留一条 RULE-SET。
+pub fn provider() -> String {
+    let mut s = String::from(
+        "rule-providers:\n  adblock:\n    type: inline\n    behavior: domain\n    payload:\n",
+    );
     for d in domains() {
-        s.push_str(&format!("  - DOMAIN-SUFFIX,{},REJECT\n", d));
+        s.push_str(&format!("      - {}\n", d));
     }
     s
+}
+
+/// 规则表里引用 provider 的那一行；必须排在 MATCH 之前。
+pub fn rule() -> &'static str {
+    "  - RULE-SET,adblock,REJECT\n"
 }
 
 /// 规则页展示用：条数 + 前几条样例
@@ -86,16 +97,20 @@ mod tests {
     }
 
     #[test]
-    fn rules_are_valid_mihomo_lines() {
-        let r = rules();
-        let first = r.lines().next().unwrap();
-        assert!(first.starts_with("  - DOMAIN-SUFFIX,"), "{first}");
-        assert!(first.ends_with(",REJECT"), "{first}");
-        assert_eq!(r.lines().count(), domains().len());
+    fn provider_is_valid_inline_rule_provider() {
+        let p = provider();
+        assert!(p.starts_with(
+            "rule-providers:\n  adblock:\n    type: inline\n    behavior: domain\n    payload:\n"
+        ));
+        assert_eq!(
+            p.lines().filter(|l| l.starts_with("      - ")).count(),
+            domains().len()
+        );
+        assert_eq!(rule(), "  - RULE-SET,adblock,REJECT\n");
     }
 
     #[test]
-    fn info_matches_rules() {
+    fn info_matches_provider() {
         let info = ad_block_info();
         assert_eq!(info.count, domains().len());
         assert_eq!(info.samples.len(), 6);

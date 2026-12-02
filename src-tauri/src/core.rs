@@ -1112,12 +1112,18 @@ fn render_config(
         String::new()
     };
 
-    // 广告拦截：域名级 REJECT，放在 MATCH 之前，与分流模式无关（proxy / tun 都生效）。
-    // 清单在 adblock.rs，静态内置，不依赖远程规则集。
-    let ad_rules = if ad_block {
-        crate::adblock::rules()
+    // 广告拦截：inline rule-provider + 一条 RULE-SET，放在 MATCH 之前，
+    // 与分流模式无关（proxy / tun 都生效）。清单在 adblock.rs，仍随包内置，
+    // 不依赖远程规则集；只是不再把上百条 DOMAIN-SUFFIX 逐条铺进 rules。
+    let ad_provider = if ad_block {
+        crate::adblock::provider()
     } else {
         String::new()
+    };
+    let ad_rule = if ad_block {
+        crate::adblock::rule()
+    } else {
+        ""
     };
 
     // 国内直连：内置域名清单直接出局，不绕隧道（清单在 cn_direct.rs）。
@@ -1146,7 +1152,7 @@ unified-delay: true
 # 连接拿不到 PID）。always 只多一次本地 socket 归属查询，开销可忽略。
 find-process-mode: always
 
-{dns_block}
+{ad_provider}{dns_block}
 proxies:
 {proxies}
 proxy-groups:
@@ -1162,7 +1168,7 @@ rules:
   - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
   - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
   - DOMAIN-SUFFIX,local,DIRECT
-{ad_rules}{cn_rules}  - MATCH,PROXY
+{ad_rule}{cn_rules}  - MATCH,PROXY
 {tun_block}"#,
         protocol = protocol,
         port = port,
@@ -1176,7 +1182,8 @@ rules:
         outbound = outbound,
         allow_lan_str = allow_lan_str,
         tun_block = tun_block,
-        ad_rules = ad_rules,
+        ad_provider = ad_provider,
+        ad_rule = ad_rule,
         cn_rules = cn_rules,
     )
 }
@@ -2452,19 +2459,23 @@ mod tests {
     #[test]
     fn ad_block_rules_come_before_match() {
         let cfg = cfg_ad("preset", true, "warp", false, "proxy", true);
-        let ad_pos = cfg.find("DOMAIN-SUFFIX,doubleclick.net,REJECT").expect("缺少广告拦截规则");
+        let provider_pos = cfg.find("      - doubleclick.net\n").expect("缺少广告 provider payload");
+        let rule_pos = cfg.find("  - RULE-SET,adblock,REJECT").expect("缺少 RULE-SET 规则");
         let match_pos = cfg.find("  - MATCH,PROXY").expect("缺少 MATCH 规则");
-        assert!(ad_pos < match_pos, "广告规则必须在 MATCH 之前，否则永远命中不到");
-        // 每条都以 REJECT 结尾，且是标准规则行（缩进两格）
-        for line in cfg.lines().filter(|l| l.contains(",REJECT")) {
-            assert!(line.starts_with("  - DOMAIN-SUFFIX,"), "规则行格式不对: {line}");
-            assert!(line.ends_with(",REJECT"), "规则行格式不对: {line}");
-        }
+        assert!(provider_pos < rule_pos, "provider 必须定义在 rules 之前");
+        assert!(rule_pos < match_pos, "RULE-SET 必须在 MATCH 之前，否则永远命中不到");
+        assert_eq!(
+            cfg.lines().filter(|l| l.trim() == "- RULE-SET,adblock,REJECT").count(),
+            1,
+            "广告规则应只留一条 RULE-SET"
+        );
     }
 
     #[test]
     fn ad_block_off_emits_no_reject_rules() {
         let cfg = cfg_with("preset", true, "warp", false);
+        assert!(!cfg.contains("rule-providers:"), "关闭广告拦截后不应有 provider 段");
+        assert!(!cfg.contains("RULE-SET,adblock"), "关闭广告拦截后不应有 RULE-SET");
         assert!(!cfg.contains(",REJECT"), "关闭广告拦截后不应有 REJECT 规则");
     }
 
@@ -2472,7 +2483,8 @@ mod tests {
     fn ad_block_also_applies_in_tun_mode() {
         // TUN 只是捕获方式变了，规则表是同一份，广告拦截必须照样在
         let cfg = cfg_ad("preset", true, "warp", false, "tun", true);
-        assert!(cfg.contains("DOMAIN-SUFFIX,doubleclick.net,REJECT"));
+        assert!(cfg.contains("  - RULE-SET,adblock,REJECT"));
+        assert!(cfg.contains("      - doubleclick.net\n"));
         assert!(cfg.contains("tun:\n  enable: true"));
     }
 
@@ -2481,7 +2493,8 @@ mod tests {
         // DNS 关闭时 dns 段为空，广告规则仍要写进 rules
         let cfg = cfg_ad("off", true, "warp", false, "proxy", true);
         assert!(!cfg.contains("dns:\n"));
-        assert!(cfg.contains("DOMAIN-SUFFIX,doubleclick.net,REJECT"));
+        assert!(cfg.contains("  - RULE-SET,adblock,REJECT"));
+        assert!(cfg.contains("      - doubleclick.net\n"));
     }
 
     #[test]
@@ -2546,7 +2559,7 @@ mod tests {
     fn bypass_mainland_keeps_ad_block_ahead_of_cn_rules() {
         // 广告命中要能先被拦掉：REJECT 段必须在国内直连段之前
         let cfg = cfg_mode("preset", true, "warp", false, "proxy", true, "bypass-mainland");
-        let ad = cfg.find("DOMAIN-SUFFIX,doubleclick.net,REJECT").expect("缺少广告规则");
+        let ad = cfg.find("  - RULE-SET,adblock,REJECT").expect("缺少广告规则");
         let cn = cfg.find("DOMAIN-SUFFIX,baidu.com,DIRECT").expect("缺少国内直连规则");
         assert!(ad < cn, "广告拦截规则要排在国内直连之前");
     }

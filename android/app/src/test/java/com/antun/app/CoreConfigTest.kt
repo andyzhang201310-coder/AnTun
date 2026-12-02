@@ -44,7 +44,7 @@ class CoreConfigTest {
 
     @Test
     fun `warp 配置包含 tun fd 与必须的分段`() {
-        val yaml = CoreConfig.render(req(), 42)
+        val yaml = CoreConfig.render(req(), 42, "test-secret")
         assertTrue("缺少 tun fd", yaml.contains("file-descriptor: 42"))
         assertTrue("stack 应为 gvisor", yaml.contains("stack: gvisor"))
         // 路由交给 VpnService.Builder，内核不能自己抢
@@ -58,15 +58,38 @@ class CoreConfigTest {
     }
 
     @Test
+    fun `广告拦截输出 inline rule-provider 与单条 RULE-SET`() {
+        val provider = """
+            |rule-providers:
+            |  adblock:
+            |    type: inline
+            |    behavior: domain
+            |    payload:
+            |      - doubleclick.net
+        """.trimMargin() + "\n"
+        val yaml = CoreConfig.render(req(), 42, "s", provider)
+        val providerPos = yaml.indexOf("rule-providers:")
+        val payloadPos = yaml.indexOf("      - doubleclick.net")
+        val rulePos = yaml.indexOf("  - RULE-SET,adblock,REJECT")
+        val matchPos = yaml.indexOf("  - MATCH,PROXY")
+        assertTrue("缺少 provider 段", providerPos >= 0)
+        assertTrue("payload 位置不对", providerPos < payloadPos)
+        assertTrue("缺少 RULE-SET", rulePos > payloadPos)
+        assertTrue("RULE-SET 必须在 MATCH 之前", rulePos < matchPos)
+        assertTrue("不应再逐条铺 DOMAIN-SUFFIX", !yaml.contains("DOMAIN-SUFFIX,doubleclick.net,REJECT"))
+        File("build/antun-test-config-adblock.yaml").apply { parentFile?.mkdirs() }.writeText(yaml)
+    }
+
+    @Test
     fun `DNS 关闭时不输出 dns 段`() {
-        val yaml = CoreConfig.render(req(dnsMode = "off"), 42)
+        val yaml = CoreConfig.render(req(dnsMode = "off"), 42, "test-secret")
         assertTrue("dns 段不该出现", !yaml.contains("dns:\n"))
     }
 
     @Test
     fun `暂不支持的协议要明确报错而不是给半对的配置`() {
         try {
-            CoreConfig.render(req(protocol = "masque"), 42)
+            CoreConfig.render(req(protocol = "masque"), 42, "test-secret")
             fail("masque 应当抛 Unsupported")
         } catch (e: CoreConfig.Unsupported) {
             assertTrue(e.message!!.contains("masque"))
@@ -102,7 +125,7 @@ class CoreConfigTest {
 
     @Test
     fun `节点作为 WARP 前置时 WARP 走 dialer-proxy`() {
-        val yaml = CoreConfig.render(subReq("warp", false), 42)
+        val yaml = CoreConfig.render(subReq("warp", false), 42, "test-secret")
         assertTrue("节点出站缺失", yaml.contains("type: \"vless\""))
         assertTrue("WARP 必须挂在节点上", yaml.contains("dialer-proxy: \"SUB-NODE\""))
         assertTrue("最终出口应是 WARP", yaml.contains("proxies: ['WARP']"))
@@ -113,12 +136,12 @@ class CoreConfigTest {
 
     @Test
     fun `节点出口时出站指向 SUB-NODE 并可经 WARP 承载`() {
-        val plain = CoreConfig.render(subReq("node", false), 42)
+        val plain = CoreConfig.render(subReq("node", false), 42, "test-secret")
         assertTrue("最终出口应是节点", plain.contains("proxies: ['SUB-NODE']"))
         assertTrue("节点出口不该给 WARP 加 dialer", !plain.contains("dialer-proxy: \"SUB-NODE\""))
         File("build/antun-test-config-node.yaml").apply { parentFile?.mkdirs() }.writeText(plain)
 
-        val viaWarp = CoreConfig.render(subReq("node", true), 42)
+        val viaWarp = CoreConfig.render(subReq("node", true), 42, "test-secret")
         assertTrue("节点应经 WARP 承载", viaWarp.contains("dialer-proxy: \"WARP\""))
         assertTrue(viaWarp.contains("proxies: ['SUB-NODE']"))
         File("build/antun-test-config-node-warp.yaml").apply { parentFile?.mkdirs() }.writeText(viaWarp)
@@ -130,7 +153,7 @@ class CoreConfigTest {
             put("net", getJSONObject("net").put("psiphon", true))
         }
         try {
-            CoreConfig.render(r, 42)
+            CoreConfig.render(r, 42, "test-secret")
             fail("psiphon 应当抛 Unsupported")
         } catch (e: CoreConfig.Unsupported) {
             assertTrue(e.message!!.contains("Psiphon"))
