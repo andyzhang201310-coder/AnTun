@@ -156,12 +156,17 @@ object AppUpdate {
         val tagVersion = release.optString("tag_name").removePrefix("v")
         if (tagVersion.isEmpty()) return null
         val manifest = loadSignedManifest(release)
-        val version = manifest.optString("version")
-        if (version.isEmpty() || version != tagVersion) {
-            throw IOException("更新清单版本（$version）与 Release（$tagVersion）不一致，已拒绝更新")
+        // 顶层 version 是**桌面段**，安卓段有自己的 version。
+        // 只发安卓的版本（如 1.9.24）桌面段会整段沿用上一版，顶层 version 停在 1.9.23，
+        // 拿它与 Release tag 比对必然不一致 —— 之前正是这里把跨版本升级全拒了。
+        val androidSection = manifest.optJSONObject("android") ?: return null
+        val version = androidSection.optString("version").ifEmpty { manifest.optString("version") }
+        if (version.isEmpty()) throw IOException("更新清单缺少版本号，已拒绝更新")
+        if (version != tagVersion) {
+            throw IOException("更新清单安卓版本（$version）与 Release（$tagVersion）不一致，已拒绝更新")
         }
         val abi = abiKey()
-        val entry = manifest.optJSONObject("android")?.optJSONObject(abi)
+        val entry = androidSection.optJSONObject(abi)
             ?: throw IOException("更新清单里没有本机 ABI（$abi）的安装包")
         val name = entry.optString("name").ifEmpty { "AnTun_${version}_$abi.apk" }
         val sha = entry.optString("sha256")
@@ -182,7 +187,8 @@ object AppUpdate {
             name = name,
             size = if (declaredSize > 0) declaredSize else apiAsset.optLong("size"),
             sha256 = sha,
-            notes = manifest.optString("notes", release.optString("body")),
+            notes = androidSection.optString("notes")
+                .ifEmpty { manifest.optString("notes", release.optString("body")) },
         )
     }
 
