@@ -730,6 +730,10 @@ html.tv {
 html.tv svg.lucide { width: 26px; height: 26px; flex: none; }
 html.tv .content-scroll { padding: 48px 72px 110px; }
 html.tv .page-wrap { max-width: 1620px; }
+/* 电视端切页不做淡入。
+   每页挂载都跑一遍 350ms 的 opacity + translateY 动画，等于让整棵新树连续重绘
+   二十来帧；遥控器又在菜单里高频换页，动画还没跑完就切走了。直接出现反而更利落。 */
+html.tv .page-wrap.fade-in { animation: none; }
 html.tv header { padding: 32px 72px 24px !important; }
 html.tv .card { padding: 34px; }
 html.tv .card-title { font-size: 36px; margin-bottom: 22px; flex-wrap: wrap; row-gap: 8px; align-items: flex-start; }

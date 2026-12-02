@@ -1,5 +1,5 @@
 import { Home, Layers, Server, Star, ShieldCheck, Settings, ScrollText, Info, Wifi, WifiOff, Monitor, Smartphone, Tv, Globe } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { startTransition, useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import type { PageId, Platform } from '../types'
 import { useStore } from '../store'
@@ -20,6 +20,14 @@ const NAV: { id: PageId; key: string; icon: typeof Home }[] = [
 /** 构建时由 vite 从 package.json 注入 */
 export const APP_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : 'dev'
 
+/**
+ * 电视端焦点切页的合并窗口（ms）。
+ *
+ * 取值要压住遥控器自动重复的间隔（40–60ms），又不能长到让人以为「按了没反应」：
+ * 160ms 大致相当于人眼感知「已经停手」的下限，且刚好盖住 2–3 次重复。
+ */
+const TV_SWITCH_DELAY = 160
+
 function PlatformIcon({ p }: { p: Platform }) {
   if (p === 'android') return <Smartphone size={14} />
   if (p === 'tv') return <Tv size={14} />
@@ -35,10 +43,48 @@ export function Sidebar() {
   const platform = useStore((s) => s.platform)
   const connected = useStore((s) => s.conn.connected)
   const t = (k: string) => tr(k, settings.lang)
+  /**
+   * 电视端「焦点即切页」的合并窗口。
+   *
+   * 遥控器按住方向键时，Chromium 的自动重复大约 40–60ms 一下；如果每一下都换页，
+   * 就等于每 50ms 卸载并重建一整页（节点页 92 行 ≈ 上千个 DOM 节点）。电视那颗
+   * ARM 核上单页挂载要几百毫秒，从「首页」连按到「关于」会把主线程钉死好几秒，
+   * 连焦点环都跟着卡 —— 这就是「左侧菜单切换卡顿」的真身。
+   *
+   * 焦点移动本身几乎零成本（只换一个 class），所以照旧即时响应；
+   * 页面等内容停稳再切，连按 7 下只真正挂载 1 次。
+   */
+  const switchTimer = useRef(0)
+  const pendingPage = useRef<PageId | null>(null)
+  const goPage = (id: PageId) => {
+    window.clearTimeout(switchTimer.current)
+    switchTimer.current = 0
+    pendingPage.current = null
+    if (useStore.getState().page === id) return
+    // 低优先级更新：导航高亮先落笔，页面挂载让出主线程缝隙（React 19 并发渲染）
+    startTransition(() => setPage(id))
+  }
+  const queuePage = (id: PageId) => {
+    if (useStore.getState().page === id) return
+    pendingPage.current = id
+    window.clearTimeout(switchTimer.current)
+    switchTimer.current = window.setTimeout(() => goPage(id), TV_SWITCH_DELAY)
+  }
+  /** 焦点离开菜单时把还没落地的切页补上，避免「高亮在这一项、右边还是上一页」 */
+  const flushPage = () => {
+    const id = pendingPage.current
+    if (id) goPage(id)
+  }
+  useEffect(() => () => window.clearTimeout(switchTimer.current), [])
   // 底部导航可横向滑动后，切页时要把当前项滚回视野中央（否则点「关于」后看不出选中在哪）
   const navRef = useRef<HTMLElement | null>(null)
   const activeNavRef = useRef<HTMLButtonElement | null>(null)
   useEffect(() => {
+    // 页已经变了（返回键、连接流程等外部切换）：作废还没落地的待切项，
+    // 否则 160ms 后它会再切一次，把用户从新页面拽走
+    pendingPage.current = null
+    window.clearTimeout(switchTimer.current)
+    switchTimer.current = 0
     const nav = navRef.current
     const el = activeNavRef.current
     if (!nav || !el) return
@@ -63,7 +109,14 @@ export function Sidebar() {
           </div>
         </div>
 
-        <nav style={{ display: 'flex', flexDirection: 'column', gap: 4, flex: 1 }}>
+        {/* 焦点真正离开整块菜单时才补上未落地的切页；项与项之间移动不能 flush，
+            否则每移一格都立刻换页，上面的合并窗口等于白设 */}
+        <nav
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) flushPage()
+          }}
+          style={{ display: 'flex', flexDirection: 'column', gap: 4, flex: 1 }}
+        >
           {NAV.map((n) => {
             const Icon = n.icon
             const active = page === n.id
@@ -72,7 +125,7 @@ export function Sidebar() {
                 key={n.id}
                 className="nav-item"
                 data-active={active ? '1' : undefined}
-                onClick={() => setPage(n.id)}
+                onClick={() => goPage(n.id)}
                 /**
                  * 电视端「焦点即切页」。
                  *
@@ -81,13 +134,18 @@ export function Sidebar() {
                  * 只在电视上启用：桌面端的 Tab 键浏览不应该顺手改页面。
                  * 换页后 tvnav 的 focusPageContent 会识别「焦点在侧栏」而不再抢焦点，
                  * 所以按住上下键可以一路浏览菜单。
+                 *
+                 * 走 queuePage 而不是直接切：连续换焦点只挂载最后一页（见上方注释）。
                  */
                 onFocus={() => {
-                  if (document.documentElement.classList.contains('tv')) setPage(n.id)
+                  if (document.documentElement.classList.contains('tv')) queuePage(n.id)
                 }}
                 style={{
                   display: 'flex', alignItems: 'center', padding: '12px 14px', borderRadius: 12,
-                  fontSize: 14, fontWeight: 650, textAlign: 'left', transition: 'all .2s',
+                  // 原来写的是 transition: all，切页时 8 个菜单项的每个属性都被纳入过渡，
+                  // 旧 WebView 上等于额外排一轮动画；这里只保留真正会变的三项
+                  fontSize: 14, fontWeight: 650, textAlign: 'left',
+                  transition: 'background-color .15s, color .15s, box-shadow .15s',
                   background: active ? 'var(--brand-soft)' : 'transparent',
                   color: active ? 'var(--brand)' : 'var(--text-2)',
                   boxShadow: active ? 'inset 3px 0 var(--brand)' : 'none',
