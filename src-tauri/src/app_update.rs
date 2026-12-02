@@ -21,6 +21,9 @@ const GH_API: &str = "https://api.github.com";
 const ANTUN_REPO: &str = "andyzhang201310-coder/AnTun";
 const MANIFEST_NAME: &str = "update.json";
 const SIG_SUFFIX: &str = ".sig";
+/// Release 资产的 API 下载端点。拼上 asset id 再带 `Accept: application/octet-stream`
+/// 就能直接拿到字节流（302 到 objects.githubusercontent.com）。
+const ASSET_API: &str = "https://api.github.com/repos/andyzhang201310-coder/AnTun/releases/assets/";
 const EVENT_PROGRESS: &str = "app-update-progress";
 
 /// 校验清单签名。公钥与验签逻辑见 `integrity.rs`（内核清单共用同一把钥）。
@@ -36,6 +39,10 @@ struct GhRelease {
 
 #[derive(Deserialize)]
 struct GhAsset {
+    /// API 资产 id：走 `/releases/assets/{id}` 下载时要用。
+    /// 老版本 API 响应里一定有这个字段，但保持 `default` 以免结构体解析整体失败。
+    #[serde(default)]
+    id: u64,
     name: String,
     browser_download_url: String,
 }
@@ -103,6 +110,72 @@ fn curl_text_any(url: &str, timeout: u64, connect_timeout: u64) -> Result<String
     integrity::fetch_first(&candidates, timeout, connect_timeout).map(|(text, _)| text)
 }
 
+/// 直接用 API 资产端点取正文。
+///
+/// 背景（1.9.28 修）：`github.com` 的 `releases/latest/download/...` 在部分国内网络下
+/// 与 `ghfast.top` 这类加速镜像**同时**不通，而 `api.github.com` 与
+/// `objects.githubusercontent.com` 可达。安卓端 1.9.18 起就是这么绕的
+/// （见 `AppUpdate.kt` 顶部注释），桌面端一直只走直链 + 镜像，于是「检查更新」
+/// 长期静默失败 —— 侧栏红点永远不亮，且失败后本次运行不再重试。
+fn curl_api_asset(id: u64, timeout: u64, connect_timeout: u64) -> Result<String, String> {
+    if id == 0 {
+        return Err("资产 id 缺失".into());
+    }
+    let url = format!("{}{}", ASSET_API, id);
+    let connect_arg = connect_timeout.to_string();
+    let timeout_arg = timeout.to_string();
+    let out = hidden_command("curl.exe")
+        .args([
+            "-sSL",
+            "--fail",
+            "-H",
+            "Accept: application/octet-stream",
+            "--connect-timeout",
+            connect_arg.as_str(),
+            "--retry",
+            "1",
+            "--max-time",
+            timeout_arg.as_str(),
+            url.as_str(),
+        ])
+        .output()
+        .map_err(|e| format!("curl: {}", e))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            format!("API 资产 {} 请求失败（curl 退出码 {}）", id, out.status)
+        } else {
+            err
+        });
+    }
+    String::from_utf8(out.stdout).map_err(|e| format!("decode response: {}", e))
+}
+
+/// latest release 的元数据。未认证 API 限额 60 次/小时/IP，一次检查只调一次。
+fn api_release() -> Result<GhRelease, String> {
+    let api = format!("{}/repos/{}/releases/latest", GH_API, ANTUN_REPO);
+    let text = curl_text(&api, 8, 5)?;
+    serde_json::from_str(&text).map_err(|e| format!("解析 Release 元数据失败：{}", e))
+}
+
+fn find_asset<'a>(release: &'a GhRelease, name: &str) -> Option<&'a GhAsset> {
+    release.assets.iter().find(|a| a.name == name)
+}
+
+/// 经 API 取「清单 + 签名」这一对。两者必须来自同一份 Release，否则验签必然不过。
+fn manifest_pair_via_api() -> Result<(String, String), String> {
+    let release = api_release()?;
+    let manifest = find_asset(&release, MANIFEST_NAME)
+        .ok_or_else(|| format!("线上 Release 缺少 {}", MANIFEST_NAME))?;
+    let sig_name = format!("{}{}", MANIFEST_NAME, SIG_SUFFIX);
+    let sig = find_asset(&release, &sig_name)
+        .ok_or_else(|| format!("线上 Release 缺少 {}", sig_name))?;
+    Ok((
+        curl_api_asset(manifest.id, 8, 5)?,
+        curl_api_asset(sig.id, 8, 5)?,
+    ))
+}
+
 /// 优先 GitHub 的 releases/latest/download 直链：不经过 API，避免未认证 API 的出口 IP 限流。
 /// 下载失败时由 read_manifest 自动切镜像；本机调试可用 ANTUN_UPDATE_MANIFEST 指向本地文件或 URL。
 fn manifest_url() -> Result<String, String> {
@@ -129,15 +202,26 @@ fn read_manifest() -> Result<UpdateManifest, String> {
         .filter(|v| !v.is_empty());
 
     let (text, sig_text) = if is_remote {
-        let text = curl_text_any(&url, 12, 6)?;
-        let sig_text = match &sig_override {
-            Some(path) => std::fs::read_to_string(path)
-                .map_err(|e| format!("读取本地签名失败: {}", e))?,
-            // 签名必须和清单一起取：取不到就当作校验失败，不给「无签名放行」的口子
-            None => curl_text_any(&format!("{}{}", url, SIG_SUFFIX), 12, 6)
-                .map_err(|e| format!("更新清单签名获取失败（拒绝在无签名的情况下更新）: {}", e))?,
+        let direct = || -> Result<(String, String), String> {
+            let text = curl_text_any(&url, 12, 6)?;
+            let sig_text = match &sig_override {
+                Some(path) => std::fs::read_to_string(path)
+                    .map_err(|e| format!("读取本地签名失败: {}", e))?,
+                // 签名必须和清单一起取：取不到就当作校验失败，不给「无签名放行」的口子
+                None => curl_text_any(&format!("{}{}", url, SIG_SUFFIX), 12, 6)
+                    .map_err(|e| format!("更新清单签名获取失败（拒绝在无签名的情况下更新）: {}", e))?,
+            };
+            Ok((text, sig_text))
         };
-        (text, sig_text)
+        match direct() {
+            Ok(pair) => pair,
+            // 指定了本地签名，说明是端到端测试，不能偷偷换成线上源
+            Err(direct_err) if sig_override.is_some() => return Err(direct_err),
+            // 直链与镜像都不可达时改走 API：api.github.com 在「github.com 被墙」的
+            // 网络里通常仍可达，这是目前唯一稳定的路径。
+            Err(direct_err) => manifest_pair_via_api()
+                .map_err(|api_err| format!("{}；API 兜底也失败：{}", direct_err, api_err))?,
+        }
     } else {
         let text = std::fs::read_to_string(&url).map_err(|e| format!("读取本地清单失败: {}", e))?;
         let sig_path = sig_override.unwrap_or_else(|| format!("{}{}", url, SIG_SUFFIX));
@@ -183,6 +267,18 @@ fn resolve_asset_url(manifest: &UpdateManifest) -> String {
     }
 }
 
+/// 经 API 拿某个资产的下载地址（`/releases/assets/{id}`）。
+///
+/// 只在直链与镜像都失败后才调用 —— 正常网络下不付这份额外延迟。
+fn api_asset_url(name: &str) -> Result<String, String> {
+    let release = api_release()?;
+    let asset = find_asset(&release, name).ok_or_else(|| format!("线上 Release 缺少 {}", name))?;
+    if asset.id == 0 {
+        return Err(format!("资产 {} 缺少 id，无法经 API 下载", name));
+    }
+    Ok(format!("{}{}", ASSET_API, asset.id))
+}
+
 fn emit_progress(app: &AppHandle, phase: &str, downloaded: u64, total: u64, message: &str) {
     let _ = app.emit(EVENT_PROGRESS, AppUpdateProgress {
         phase: phase.into(),
@@ -192,7 +288,7 @@ fn emit_progress(app: &AppHandle, phase: &str, downloaded: u64, total: u64, mess
     });
 }
 
-fn download_file(url: &str, dest: &Path, total: u64, app: &AppHandle) -> Result<(), String> {
+fn download_file(manifest: &UpdateManifest, dest: &Path, total: u64, app: &AppHandle) -> Result<(), String> {
     let _ = std::fs::remove_file(dest);
     let dest_arg = dest.to_string_lossy().to_string();
     let timeout_arg = "600".to_string();
@@ -218,20 +314,30 @@ fn download_file(url: &str, dest: &Path, total: u64, app: &AppHandle) -> Result<
         hidden_command("curl.exe")
             .args([
                 "-sSL", "--fail", "--connect-timeout", "15", "--retry", "2",
-                "--max-time", timeout_arg.as_str(), "-o", dest_arg.as_str(), target,
+                "--max-time", timeout_arg.as_str(),
+                // 对直链无影响；对 API 资产端点是必需的头，否则只会返回一段 JSON 元数据
+                "-H", "Accept: application/octet-stream",
+                "-o", dest_arg.as_str(), target,
             ])
             .status()
             .map(|s| s.success())
             .unwrap_or(false)
     };
 
-    let ok = try_download(url) || try_download(&format!("{}{}", GH_PROXY, url));
+    let direct = resolve_asset_url(manifest);
+    let mut ok = try_download(&direct) || try_download(&format!("{}{}", GH_PROXY, direct));
+    if !ok {
+        // github.com 与镜像同时不通时，API 资产端点是唯一还能下到包的路
+        if let Ok(api_url) = api_asset_url(&manifest.asset.name) {
+            ok = try_download(&api_url);
+        }
+    }
     stop.store(true, Ordering::Relaxed);
     let _ = watcher.join();
 
     if !ok {
         let _ = std::fs::remove_file(dest);
-        return Err("下载失败：源站与镜像均不可达".into());
+        return Err("下载失败：源站、镜像与 API 端点均不可达".into());
     }
     emit_progress(app, "downloading", std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0), total, "下载完成，正在校验");
     Ok(())
@@ -396,7 +502,7 @@ fn install_blocking(app: AppHandle) -> Result<AppUpdateInfo, String> {
     let installer = work_dir.join(&manifest.asset.name);
 
     emit_progress(&app, "downloading", 0, manifest.asset.size, "开始下载安装包");
-    download_file(&resolve_asset_url(&manifest), &installer, manifest.asset.size, &app)?;
+    download_file(&manifest, &installer, manifest.asset.size, &app)?;
 
     let actual_size = std::fs::metadata(&installer).map(|m| m.len()).unwrap_or(0);
     if manifest.asset.size > 0 && actual_size != manifest.asset.size {
@@ -472,5 +578,30 @@ mod tests {
     fn rejects_missing_or_broken_signature() {
         assert!(verify_manifest_signature(TEST_MANIFEST.as_bytes(), "   ").is_err());
         assert!(verify_manifest_signature(TEST_MANIFEST.as_bytes(), "不是base64!!").is_err());
+    }
+
+    /// 联网 smoke：验证「github.com 与镜像都不通」时的 API 兜底路径确实可用。
+    ///
+    /// 默认不跑（`cargo test -- --ignored` 手动执行），避免离线环境误报。
+    /// 这条对应 1.9.28 修的桌面端更新检查：`manifest_pair_via_api` 取回的
+    /// 「清单 + 签名」必须成对且能验签，否则等于换了个地方继续静默失败。
+    #[test]
+    #[ignore]
+    fn api_manifest_pair_fetches_and_verifies() {
+        let (text, sig) = manifest_pair_via_api().expect("API 兜底应能取到清单与签名");
+        assert!(text.contains("\"version\""), "清单正文不是 JSON：{text}");
+        verify_manifest_signature(text.as_bytes(), &sig).expect("API 取回的清单应验签通过");
+    }
+
+    /// 联网 smoke（全链路）：跑一次真实的 `check_blocking`。
+    ///
+    /// 直链与镜像在本机都不通，这条实际走的就是 API 兜底分支 ——
+    /// 它通过，才说明侧栏红点有希望亮起来。会有约 15 秒的直链超时开销。
+    #[test]
+    #[ignore]
+    fn check_blocking_survives_blocked_github() {
+        let info = check_blocking().expect("更新检查不应失败（直链被墙应回退到 API）");
+        assert_eq!(info.current_version, env!("CARGO_PKG_VERSION"));
+        assert!(!info.latest_version.is_empty(), "应解析出线上版本号");
     }
 }

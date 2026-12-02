@@ -60,8 +60,9 @@ export function Sidebar() {
   const updateAvailable = useAppUpdateBadge((s) => s.available)
   const updateVersion = useAppUpdateBadge((s) => s.latestVersion)
   useEffect(() => {
-    // 延后 8 秒：启动瞬间要拉订阅、起内核，更新检查别去抢那点带宽与线程
-    const id = window.setTimeout(() => void checkAppUpdateBadge(), 8000)
+    // 延后 5 秒：启动瞬间要拉订阅、起内核，更新检查别去抢那点带宽与线程。
+    // 失败会自动重试（见 lib/appUpdateBadge.ts），不要因为一次失败就整天不亮。
+    const id = window.setTimeout(() => void checkAppUpdateBadge(), 5000)
     return () => window.clearTimeout(id)
   }, [])
   /**
