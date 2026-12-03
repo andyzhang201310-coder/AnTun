@@ -920,30 +920,33 @@ export function SettingsPage() {
             <Activity size={14} />{diagBusy === 'ai' ? t('diagRunning') : t('diagAi')}
           </button>
           {!store.conn.connected && (
-            <span className="muted" style={{ fontSize: 12, alignSelf: 'center' }}>{t('diagNeedConn')}</span>
+            <span className="muted diag-hint">{t('diagNeedConn')}</span>
           )}
         </div>
 
         {diag && (
-          <div style={{ marginTop: 14, borderTop: '1px solid var(--border)', paddingTop: 12 }}>
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12.5, lineHeight: 1.6, color: diag.ok ? 'var(--success)' : 'var(--danger)' }}>
+          <div className="diag-result">
+            <div
+              className="diag-summary"
+              style={{ color: diag.ok ? 'var(--success)' : 'var(--danger)' }}
+            >
               {diag.ok ? <Check size={15} style={{ flex: 'none', marginTop: 2 }} /> : <AlertCircle size={15} style={{ flex: 'none', marginTop: 2 }} />}
               <span>{diag.summary}</span>
             </div>
             {(diag.exitIp || diag.resolverIp) && (
-              <div className="muted" style={{ fontSize: 11.5, marginTop: 8, display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+              <div className="muted diag-meta">
                 {diag.exitIp && <span>{t('diagExit')}: <span className="mono">{diag.exitIp}</span> {regionName(diag.exitCountry, s.lang)}</span>}
                 {diag.resolverIp && <span>{t('diagResolver')}: <span className="mono">{diag.resolverIp}</span> {regionName(diag.resolverGeo, s.lang)}</span>}
               </div>
             )}
             {diag.items.length > 0 && (
-              <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div className="diag-list">
                 {diag.items.map((it) => (
-                  <div key={it.name} className="diag-item" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span style={{
-                      width: 7, height: 7, borderRadius: 99, flex: 'none',
-                      background: it.ok ? 'var(--success)' : 'var(--danger)',
-                    }} />
+                  <div key={it.name} className="diag-item">
+                    <span
+                      className="diag-dot"
+                      style={{ background: it.ok ? 'var(--success)' : 'var(--danger)' }}
+                    />
                     <span className="diag-name">{it.name}</span>
                     <span className="muted">{it.detail}</span>
                   </div>
