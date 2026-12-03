@@ -316,6 +316,7 @@ export class DesktopAdapter implements EngineAdapter {
       // 但状态栏的 VPN 钥匙图标已经没了 —— 只看 ok 会让界面一直假装已连接。
       if (r.tunActive === false) {
         this.fails = 0
+        console.info(`[antun] probe: tunActive=false ok=${r.ok} err=${r.error || ''}`)
         window.dispatchEvent(new CustomEvent('antun-tunnel-lost', {
           detail: 'VPN 隧道已被系统关闭（状态栏 VPN 图标消失）',
         }))
@@ -325,11 +326,13 @@ export class DesktopAdapter implements EngineAdapter {
       } else if (r.fatal) {
         // 核心进程已退出：没有重试价值，立即通知上层
         this.fails = 0
+        console.info(`[antun] probe fatal: ${r.error}`)
         window.dispatchEvent(new CustomEvent('antun-tunnel-lost', { detail: r.error }))
       } else {
         // 单次抖动（限速 / 丢包 / 系统休眠唤醒）不当作断线，
         // 连续 3 次（约 18 秒）都出不去才判定隧道失效。
         this.fails += 1
+        console.info(`[antun] probe fail ${this.fails}/3: ${r.error || 'no exit'}`)
         if (this.fails >= 3) {
           this.fails = 0
           window.dispatchEvent(new CustomEvent('antun-tunnel-lost', { detail: r.error }))

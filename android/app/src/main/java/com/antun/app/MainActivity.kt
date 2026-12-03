@@ -186,7 +186,10 @@ class MainActivity : Activity() {
              */
             override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
                 val text = msg.message()
-                if (text.startsWith("[tv-")) Log.i("AnTunWeb", text)
+                // [tv- 是电视端焦点/渲染的打点；[antun] 是连接链路的打点
+                if (text.startsWith("[tv-") || text.startsWith("[antun]")) {
+                    Log.i("AnTunWeb", text)
+                }
                 return true
             }
 

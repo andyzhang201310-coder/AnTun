@@ -116,6 +116,9 @@ async function engineConnect(optsOverride?: Partial<ConnectOptions>): Promise<bo
   s.setCancelling(false)
   s.setConn({ connecting: true, session: '' })
   s.log('INFO', `connect -> protocol=${s.settings.proto}`)
+  // 打点到 logcat（安卓壳把 [antun] 前缀转成 AnTunWeb 日志）：
+  // 「点了连接就断网」这类问题必须能对上「哪一步发起、哪一步失败」。
+  console.info(`[antun] connect start proto=${s.settings.proto} mode=${s.settings.connMode}`)
   s.addHistory(`connect ${s.settings.proto}`)
   try {
     const adapter = ensureAdapter()
@@ -220,6 +223,13 @@ async function engineConnect(optsOverride?: Partial<ConnectOptions>): Promise<bo
         // 取消引起的 reject 不算「这个端点失败」，不要刷成 WARN 让用户以为节点有问题
         if (cancelRequested) break
         s.log('WARN', `endpoint ${ep ? `${ep.host}:${ep.port}` : 'default'} failed: ${e.message}`)
+        // 选中节点本身不通：几个候选端点走的是同一条出口（节点是前置传输），
+        // 换端点纯属空转，而且在安卓上每试一次都要重起一次内核。直接停手。
+        const msg = String(e.message || '')
+        if (frontNode && /节点不通/.test(msg)) break
+        // 底层网络被系统撤掉（电视上以太网会被标成「未连接」）：重试只会
+        // 再建一次隧道、再把底层网络踩一遍，必须停手让用户去恢复网络。
+        if (/系统撤掉了底层网络/.test(msg)) break
         if (i < plan.length - 1) {
           s.addHistory(`switch endpoint: ${ep?.host ?? '—'} -> ${plan[i + 1]?.host ?? '—'}`, false)
         }
@@ -238,6 +248,7 @@ async function engineConnect(optsOverride?: Partial<ConnectOptions>): Promise<bo
     } else {
       s.log('ERROR', `connect failed: ${e.message}`)
       s.addHistory(`connect failed: ${e.message}`, false)
+      console.info(`[antun] connect failed: ${e.message}`)
       // 留在首页提示区：用户不必翻日志才知道为什么没连上
       useStore.getState().setLastError(String(e.message || '连接失败'))
     }
@@ -293,6 +304,7 @@ async function handleTunnelLost(detail: string) {
     return
   }
   s.log('WARN', `tunnel lost: ${detail}`)
+  console.info(`[antun] tunnel lost: ${detail}`)
   s.addHistory('tunnel lost', false)
   s.setConn(CLEARED_CONN)
   useLive.getState().resetLive()

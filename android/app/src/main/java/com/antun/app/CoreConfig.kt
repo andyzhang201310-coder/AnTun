@@ -31,6 +31,8 @@ object CoreConfig {
      *   只有 proxyMode = bypass-mainland 时才拼进配置。
      * @param cnDomains 同一份清单的裸域名，用来生成 DNS 的 `nameserver-policy`。
      *   只传规则不传它，国内站点会「连接直连、解析却绕隧道」，拿到境外 CDN 节点。
+     * @param tunFd TUN 的文件描述符；传负数表示「只起代理、不建 TUN」，
+     *   用于连接前的出口预检（节点不通时连隧道都不该建，见 CoreVpnService.startCore）。
      */
     fun render(
         req: JSONObject,
@@ -133,25 +135,30 @@ object CoreConfig {
             appendLine()
             append(dns)
             appendLine()
-            appendLine("tun:")
-            appendLine("  enable: true")
-            appendLine("  stack: gvisor")
-            appendLine("  device: AnTun")
-            appendLine("  file-descriptor: $tunFd")
-            appendLine("  mtu: $mtu")
-            // 路由交给 VpnService.Builder；auto-detect-interface 会让内核尝试按接口绑 socket，
-            // 在 Android 上没有权限，必须由 protect 回调代替。
-            appendLine("  auto-route: false")
-            appendLine("  auto-detect-interface: false")
-            appendLine("  dns-hijack:")
-            appendLine("    - any:53")
-            if (v4.isNotEmpty()) {
-                appendLine("  inet4-address:")
-                appendLine("    - ${v4}/32")
-            }
-            if (ipv6 && v6.isNotEmpty()) {
-                appendLine("  inet6-address:")
-                appendLine("    - ${v6}/128")
+            // tunFd < 0 = 只起代理、不建 TUN（连接前的出口预检用）。
+            // 预检必须能把节点跑通才允许建隧道：节点死了还建 TUN，等于把整机流量
+            // 塞进一个出不去的黑洞，电视/手机上表现为「一点连接就断网」。
+            if (tunFd >= 0) {
+                appendLine("tun:")
+                appendLine("  enable: true")
+                appendLine("  stack: gvisor")
+                appendLine("  device: AnTun")
+                appendLine("  file-descriptor: $tunFd")
+                appendLine("  mtu: $mtu")
+                // 路由交给 VpnService.Builder；auto-detect-interface 会让内核尝试按接口绑 socket，
+                // 在 Android 上没有权限，必须由 protect 回调代替。
+                appendLine("  auto-route: false")
+                appendLine("  auto-detect-interface: false")
+                appendLine("  dns-hijack:")
+                appendLine("    - any:53")
+                if (v4.isNotEmpty()) {
+                    appendLine("  inet4-address:")
+                    appendLine("    - ${v4}/32")
+                }
+                if (ipv6 && v6.isNotEmpty()) {
+                    appendLine("  inet6-address:")
+                    appendLine("    - ${v6}/128")
+                }
             }
         }
     }

@@ -15,6 +15,9 @@ import android.util.Log
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.Socket
 import java.net.URL
 
 /**
@@ -124,6 +127,32 @@ class CoreVpnService : VpnService() {
         // 避免白弹一次授权、白建一条隧道。
         CoreConfig.render(req, 1, "preflight", adProvider, cnRules, cnDomains)
 
+        // 端点探测会临时占用同一个内核（换成 N 条 WireGuard 出站的配置）。
+        // 用户扫着端点又点连接时，必须先把它收掉，否则两套配置互相顶、连接会莫名失败。
+        if (WarpProbe.busy) {
+            Log.w(TAG, "端点探测正在进行，先停掉探测内核再连接")
+            runCatching { NativeCore.stop() }
+        }
+        // protect 必须在启动内核之前挂上，否则内核首包的 socket 会漏进隧道形成环路
+        NativeCore.setProtector(this)
+        val home = filesDir.absolutePath
+        NativeCore.init(home)
+        runCatching { NativeCore.setLog("$home/antun/core.log") }
+            .onFailure { Log.w(TAG, "内核日志重定向失败", it) }
+
+        // 控制口令：每次连接重新生成，写进配置的同时留在进程内给 CoreRest 用。
+        // 不带口令的 /connections、/proxies 请求会被内核直接 401。
+        val apiSecret = ApiAuth.newSecret()
+        ApiAuth.store(this, apiSecret)
+        CoreRest.secret = apiSecret
+
+        // ★ 建 TUN 之前先把出口验证一遍。
+        // TUN 一旦 establish()，0.0.0.0/0 的路由立刻生效：节点不可用时整机流量
+        // 全进黑洞（电视上连 adb 都会断，要等一两分钟网络才回来）。而 TUN 的 fd
+        // 只能在建立时交给内核，没法「先建后补」——所以先在无 TUN 形态下把节点
+        // 跑通，不通就当场失败，系统网络一点不受影响。
+        preflightEgress(req, apiPort, apiSecret, adProvider, cnRules, cnDomains)
+
         val builder = Builder()
             .setSession("AnTun")
             .setMtu(mtu)
@@ -131,6 +160,14 @@ class CoreVpnService : VpnService() {
             .addRoute("0.0.0.0", 0)
             .setBlocking(true)
         if (dnsOn) builder.addDnsServer("1.1.1.1")
+        // 把系统进程（uid 1000）排除在隧道之外。
+        // VPN 接管 0-99999 全部 UID 时，建立隧道的那一刻 netd 会清掉这些 UID
+        // 名下所有已存在的 socket；电视上连以太网的 DHCP 客户端（跑在系统进程里）
+        // 一起被杀 → IpClient 退出 → 以太网那条网络被移除 → 整机断网，
+        // 而且要等系统下次重新拉 DHCP 才恢复（实测 3~5 分钟）。
+        // 系统包的流量本来就该走直连：DNS/DHCP/校时这些底层服务不能进隧道。
+        runCatching { builder.addDisallowedApplication("android") }
+            .onFailure { Log.w(TAG, "排除系统包 android 失败", it) }
         if (ipv6 && v6.isNotEmpty()) {
             builder.addAddress(v6, 128)
             builder.addRoute("::", 0)
@@ -140,25 +177,17 @@ class CoreVpnService : VpnService() {
         // 立刻放弃所有权：交给内核独占，见 tunFd 的注释（否则 fdsan 会 abort 进程）
         val fd = pfd.detachFd()
         tunFd = fd
-
-        // protect 必须在启动内核之前挂上，否则内核首包的 socket 会漏进隧道形成环路
-        NativeCore.setProtector(this)
-        val home = filesDir.absolutePath
-        NativeCore.init(home)
-        // 端点探测会临时占用同一个内核（换成 N 条 WireGuard 出站的配置）。
-        // 用户扫着端点又点连接时，必须先把它收掉，否则两套配置互相顶、连接会莫名失败。
-        if (WarpProbe.busy) {
-            Log.w(TAG, "端点探测正在进行，先停掉探测内核再连接")
-            runCatching { NativeCore.stop() }
-        }
-        runCatching { NativeCore.setLog("$home/antun/core.log") }
-            .onFailure { Log.w(TAG, "内核日志重定向失败", it) }
-
-        // 控制口令：每次连接重新生成，写进配置的同时留在进程内给 CoreRest 用。
-        // 不带口令的 /connections、/proxies 请求会被内核直接 401。
-        val apiSecret = ApiAuth.newSecret()
-        ApiAuth.store(this, apiSecret)
-        CoreRest.secret = apiSecret
+        // 建隧道这一刻系统会重算网络拓扑，有的机型（Sony 电视实测）会把以太网
+        // 的 NetworkAgent 直接标成 DISCONNECTED。把前后两份快照打出来，
+        // 下次再遇到「连上就断网」能一眼看出是不是底层网络被撤了。
+        Log.i(TAG, "TUN established fd=$fd underlay=${underlyingSummary()}")
+        // 声明「底层网络由系统自己跟踪」。
+        // 不声明时，隧道一建好系统会重新评估底层网络（电视上是以太网），
+        // 部分机型会顺手把底层那条 NetworkAgent 标成 DISCONNECTED，于是
+        // protect() 失去可绑定的网络、整机断网。声明之后底层变化由框架接管，
+        // WireGuard / Clash 这类客户端都这么调。
+        runCatching { setUnderlyingNetworks(null) }
+            .onFailure { Log.w(TAG, "setUnderlyingNetworks 失败", it) }
 
         val cfg = File(filesDir, "antun/config.yaml").apply { parentFile?.mkdirs() }
         cfg.writeText(CoreConfig.render(req, fd, apiSecret, adProvider, cnRules, cnDomains))
@@ -183,6 +212,17 @@ class CoreVpnService : VpnService() {
         // 内核"启动了"不等于"隧道通了"：必须真的从隧道里出去一次
         if (!awaitController(apiPort, timeoutMs, apiSecret)) {
             throw IllegalStateException("内核已启动但 REST 未就绪（$apiPort）")
+        }
+        // 隧道建好后再确认一次底层网络还在不在。
+        // Sony 电视实测：tun0 一出现，以太网的 NetworkAgent 就被系统标成
+        // DISCONNECTED（链路仍 up、IP 仍在、DhcpClient 已退出），protect() 于是
+        // 没有可绑定的底层网络，隧道里所有出站都发不出去 —— 表现就是
+        // 「点了连接，整机断网，要手动去设置里把网络恢复」。
+        // 这种情况换端点、重试都没用，必须立刻收手，别把设备晾在黑洞里。
+        val underlay = underlyingCount()
+        Log.i(TAG, "underlay after establish: count=$underlay detail=${underlyingSummary()}")
+        if (underlay <= 0) {
+            throw IllegalStateException("系统撤掉了底层网络（电视把以太网标成了未连接），已停止连接")
         }
         val probe = traceThroughTunnel()
         report(
@@ -241,12 +281,121 @@ class CoreVpnService : VpnService() {
 
     private data class Trace(val ip: String, val country: String, val colo: String, val latency: Long)
 
+    /**
+     * 建 TUN 之前，用「只开代理、不建 TUN」的配置把选中节点跑一遍。
+     *
+     * 不通就抛 `节点不通：…`：此时系统网络完全没被碰过，用户在电视上顶多看到
+     * 一条错误提示，不会整机断网。通了才允许进到 establish() 那一步。
+     *
+     * 代价是多一次内核启停（实测 REST 就绪 ~80ms、出口探测 1~4s），换来的是
+     * 死节点永远不会把设备流量吞进黑洞。
+     */
+    private fun preflightEgress(
+        req: JSONObject,
+        apiPort: Int,
+        apiSecret: String,
+        adProvider: String,
+        cnRules: String,
+        cnDomains: List<String>,
+    ) {
+        val mixedPort = req.optInt("port", 7890)
+        val cfg = File(filesDir, "antun/preflight.yaml").apply { parentFile?.mkdirs() }
+        try {
+            // 上一轮残留的内核会占着同一组端口，先把它们腾出来再起预检，
+            // 否则报出来的会是「预检内核启动失败」，把真正的原因（节点不通）盖住。
+            runCatching { NativeCore.stop() }
+            waitPortFree(apiPort, 1500)
+            waitPortFree(mixedPort, 1500)
+            // tunFd = -1 → 渲染成不含 tun 段的配置，只留 mixed-port / 控制口 / 规则
+            cfg.writeText(CoreConfig.render(req, -1, apiSecret, adProvider, cnRules, cnDomains))
+            if (NativeCore.start(cfg.absolutePath) != 0) {
+                throw IllegalStateException("预检内核启动失败：${NativeCore.lastError()}")
+            }
+            if (!awaitController(apiPort, 10_000L, apiSecret)) {
+                throw IllegalStateException("内核已启动但控制口未就绪（$apiPort）")
+            }
+            val trace = traceViaProxy(mixedPort)
+            Log.i(TAG, "preflight ok: exit=${trace.ip} colo=${trace.colo} ${trace.latency}ms")
+        } catch (e: Throwable) {
+            val msg = e.message ?: "出口无响应"
+            Log.w(TAG, "preflight failed: $msg")
+            throw IllegalStateException(
+                if (msg.startsWith("节点不通")) msg
+                else "节点不通：选中节点无法出网（$msg），请换节点或改用 WARP",
+            )
+        } finally {
+            runCatching { NativeCore.stop() }
+            runCatching { cfg.delete() }
+            // 预检内核要先彻底放开两个端口，否则紧接着的正式启动会撞端口
+            waitPortFree(apiPort, 2000)
+            waitPortFree(mixedPort, 2000)
+        }
+    }
+
+    /** 等某个本地端口不再被监听（内核 stop() 之后端口释放是异步的） */
+    private fun waitPortFree(port: Int, timeoutMs: Long) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val busy = runCatching {
+                Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 200) }
+                true
+            }.getOrDefault(false)
+            if (!busy) return
+            Thread.sleep(80)
+        }
+    }
+
+    /**
+     * 系统里现有的网络快照（含 VPN 与底层），只用于排障日志与「底层是否还在」的判断。
+     *
+     * 单独抽出来是因为「有没有网」和「能不能上网」在这类故障里完全是两件事：
+     * 以太网被系统标成 DISCONNECTED 之后，`protect()` 找不到可绑定的底层网络，
+     * 但 `addAddress` 里的 IP 还挂在 eth0 上，从界面看不出区别。
+     */
+    private fun underlyingSummary(): String {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return "cm=null"
+        return cm.allNetworks.joinToString(" | ") { net ->
+            val nc = cm.getNetworkCapabilities(net)
+            val tags = buildString {
+                if (nc == null) append("nc=null")
+                if (nc?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) append("vpn,")
+                if (nc?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true) append("eth,")
+                if (nc?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) append("wifi,")
+                if (nc?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true) append("cell,")
+                if (nc?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true) append("inet,")
+                if (nc?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true) append("valid,")
+            }.trimEnd(',')
+            "net$net[$tags]"
+        }.ifEmpty { "none" }
+    }
+
+    /** 非 VPN 的网络数量：0 表示底层已经被系统撤掉，隧道里再发什么都出不去 */
+    private fun underlyingCount(): Int {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return -1
+        return cm.allNetworks.count { net ->
+            cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true
+        }
+    }
+
     /** 经隧道访问 Cloudflare trace：出口 IP / 机房 / 时延都是实测值 */
     private fun traceThroughTunnel(): Trace {
-        val started = System.currentTimeMillis()
-        val conn = URL("https://www.cloudflare.com/cdn-cgi/trace").openConnection() as HttpURLConnection
+        val conn = URL(TRACE_URL).openConnection() as HttpURLConnection
         conn.connectTimeout = 8000
         conn.readTimeout = 8000
+        return readTrace(conn)
+    }
+
+    /** 经本地混合端口访问同一个地址：预检用，流量不经过 TUN */
+    private fun traceViaProxy(port: Int): Trace {
+        val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port))
+        val conn = URL(TRACE_URL).openConnection(proxy) as HttpURLConnection
+        conn.connectTimeout = 8000
+        conn.readTimeout = 8000
+        return readTrace(conn)
+    }
+
+    private fun readTrace(conn: HttpURLConnection): Trace {
+        val started = System.currentTimeMillis()
         val body = conn.inputStream.bufferedReader().use { it.readText() }
         val latency = System.currentTimeMillis() - started
         conn.disconnect()
@@ -263,7 +412,7 @@ class CoreVpnService : VpnService() {
                 "colo" -> colo = line.substring(i + 1)
             }
         }
-        if (ip.isEmpty()) throw IllegalStateException("出口探测失败：隧道内无法访问外网")
+        if (ip.isEmpty()) throw IllegalStateException("出口探测失败：无法访问外网")
         return Trace(ip, loc, colo, latency)
     }
 
@@ -323,6 +472,8 @@ class CoreVpnService : VpnService() {
         // 顺序很重要：先让内核关掉 TUN（fd 归它所有），再收尾。
         // 这里**不要**再 close(fd)：内核已经关过，重复关会误关别的 fd。
         runCatching { if (NativeCore.available) NativeCore.stop() }
+        // 收掉隧道后底层网络是否回来了：TV 上「断网几分钟」的现场就靠这行判断
+        Log.i(TAG, "core stopped, underlay=${underlyingSummary()}")
         // 口令随会话作废：内核已停，旧口令不应继续留在偏好设置里
         CoreRest.secret = ""
         ApiAuth.clear(this)
@@ -378,6 +529,8 @@ class CoreVpnService : VpnService() {
 
     companion object {
         private const val TAG = "AnTunCore"
+        /** 出口校验目标：预检与连接后校验都用它，两条路径对「通」的定义才一致 */
+        private const val TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
         const val CHANNEL_ID = "antun_vpn"
         const val NOTIF_ID = 1001
         const val ACTION_START = "com.antun.app.action.START"
