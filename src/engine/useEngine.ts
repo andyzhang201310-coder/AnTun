@@ -43,6 +43,14 @@ function ensureAdapter(): EngineAdapter {
 // 现在只在模块级绑定一次，多个实例共享，且离开首页后仍能自动重连。
 const repairLog: number[] = []
 
+/**
+ * 主动断开正在进行。
+ *
+ * 安卓侧断开时会先让系统拆隧道，这个过程有可能触发 onRevoke 广播；
+ * 如果那条广播被当成「隧道掉了」，就会在用户刚点了断开之后又自动连回去。
+ */
+let disconnectInFlight = false
+
 const CLEARED_CONN: Partial<ConnState> = {
   connected: false, connecting: false, startedAt: null,
   exitIp: '', country: '', colo: '', city: '', latency: 0,
@@ -57,6 +65,7 @@ const CLEARED_CONN: Partial<ConnState> = {
 export async function engineDisconnect(): Promise<void> {
   const s = useStore.getState()
   s.log('INFO', 'disconnect -> restore proxy snapshot')
+  disconnectInFlight = true
   const adapter = engineAdapter
   if (adapter) {
     try { await adapter.disconnect() } catch { /* 核心可能已退出 */ }
@@ -67,6 +76,8 @@ export async function engineDisconnect(): Promise<void> {
   ;(window as any)._antunSyncTray?.()
   s.log('INFO', 'disconnected')
   s.addHistory('disconnected')
+  // 断开完成后迟到的 revoke 广播也不该再触发重连
+  window.setTimeout(() => { disconnectInFlight = false }, 1500)
 }
 
 /**
@@ -276,6 +287,11 @@ export async function waitForConnectIdle(timeoutMs = 5000): Promise<boolean> {
 
 async function handleTunnelLost(detail: string) {
   const s = useStore.getState()
+  // 用户主动断开、或者已经断了：这类事件是断开过程的副产品，不能拿来重连
+  if (disconnectInFlight || !s.conn.connected) {
+    s.log('INFO', `tunnel lost ignored (${disconnectInFlight ? 'disconnect in flight' : 'already offline'}): ${detail}`)
+    return
+  }
   s.log('WARN', `tunnel lost: ${detail}`)
   s.addHistory('tunnel lost', false)
   s.setConn(CLEARED_CONN)
@@ -312,6 +328,24 @@ function bindTunnelWatcher() {
     const detail = (e as CustomEvent).detail || '隧道探测失败'
     void handleTunnelLost(String(detail))
   })
+  // 从通知栏点了「断开」：这是用户自己的决定，只复位，不要自动重连
+  window.addEventListener('antun-vpn-stopped', (e) => {
+    const s = useStore.getState()
+    if (!s.conn.connected) return
+    const detail = String((e as CustomEvent).detail || '已从通知栏断开')
+    s.log('INFO', `disconnected from notification: ${detail}`)
+    engineAdapter?.stopProbe?.()
+    s.setConn(CLEARED_CONN)
+    useLive.getState().resetLive()
+    s.addHistory('disconnected (notification)')
+  })
+  // 安卓壳 onResume 时调用：后台期间 WebView 的定时器被 pauseTimers 停掉，
+  // 隧道可能在这段时间被系统撤销/回收。回到前台立即校准一次，
+  // 不能让用户继续盯着一个后台期间的旧「已连接」。
+  ;(window as any).__antunRecheck = () => {
+    if (!useStore.getState().conn.connected) return
+    engineAdapter?.checkNow?.()
+  }
   // 凭证事件：首次启动注册独享身份 / 连接时因凭证失效回退内置凭证
   window.addEventListener('antun-credential', (e) => {
     const d = ((e as CustomEvent).detail || {}) as { kind?: string; ok?: boolean; source?: string; error?: string }

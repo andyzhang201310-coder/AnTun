@@ -45,6 +45,12 @@ export interface CoreResult {
   error: string
   /** 致命错误（核心进程已退出），前端应立即断开而不是继续重试 */
   fatal?: boolean
+  /**
+   * 系统层面 VPN 隧道是否还在（仅安卓返回）。
+   * 出口探测走的是默认网络：隧道一旦被系统撤销，流量直连照样能出去，
+   * 只看 ok 会把「隧道没了但网还能上」误判成健康，必须靠这个字段区分。
+   */
+  tunActive?: boolean
   /** 本次连接实际使用的凭证来源：user / auto / builtin */
   credentialSource?: string
   /** 是否发生了"凭证失败 → 回退内置凭证"的降级 */

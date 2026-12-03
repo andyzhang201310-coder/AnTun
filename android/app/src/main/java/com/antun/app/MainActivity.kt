@@ -4,8 +4,10 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.UiModeManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -27,6 +29,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewAssetLoader
+import org.json.JSONObject
 
 /**
  * 唯一的前台界面：一个 WebView 承载桌面端打包出来的 dist/ 产物。
@@ -43,6 +46,8 @@ class MainActivity : Activity() {
     private lateinit var assetLoader: WebViewAssetLoader
     /** 等待运行时授权结果的 WebView 摄像头请求（扫码弹层用） */
     private var pendingCamera: PermissionRequest? = null
+    /** 隧道撤销广播的接收器，onDestroy 时要注销 */
+    private var vpnStateReceiver: BroadcastReceiver? = null
 
     private val isNight get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
         Configuration.UI_MODE_NIGHT_YES
@@ -209,6 +214,34 @@ class MainActivity : Activity() {
         setContentView(web, ViewGroup.LayoutParams(root, root))
         web.loadUrl("https://$ASSET_HOST/assets/www/index.html")
 
+        // 系统撤销隧道（被别的 VPN 抢占 / 在系统设置里关掉）或从通知栏断开时，
+        // 服务会广播事件：把它转成前端事件，界面立刻复位。只靠前端 6 秒轮询是不够的 ——
+        // WebView 在后台时定时器被 pauseTimers 停掉，回到前台还要再等一轮。
+        // 两者必须分开：撤销要触发自动重连，通知栏断开是用户自己的意图，只复位。
+        val stateReceiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                if (intent?.action != CoreVpnService.ACTION_STATE) return
+                val json = intent.getStringExtra(CoreVpnService.EXTRA_STATE) ?: return
+                val obj = runCatching { JSONObject(json) }.getOrNull() ?: return
+                val event = when {
+                    obj.optBoolean("revoked") -> "antun-tunnel-lost"
+                    obj.optBoolean("stopped") -> "antun-vpn-stopped"
+                    else -> return
+                }
+                val msg = obj.optString("error").ifEmpty { "VPN 已断开" }
+                val js = "window.dispatchEvent(new CustomEvent(${JSONObject.quote(event)},{detail:${JSONObject.quote(msg)}}))"
+                runCatching { web.evaluateJavascript(js, null) }
+            }
+        }
+        val filter = IntentFilter(CoreVpnService.ACTION_STATE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(stateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(stateReceiver, filter)
+        }
+        vpnStateReceiver = stateReceiver
+
         // TV 上没有触摸，焦点必须落在 WebView 上，否则 D-pad 事件没人接
         web.isFocusable = true
         web.isFocusableInTouchMode = true
@@ -254,6 +287,9 @@ class MainActivity : Activity() {
         super.onResume()
         web.onResume()
         web.resumeTimers()
+        // 后台期间定时器是停的，隧道可能在这段时间被系统撤掉：
+        // 回到前台立刻补一次健康检查，别让用户继续看着后台前的旧「已连接」。
+        runCatching { web.evaluateJavascript("window.__antunRecheck && window.__antunRecheck()", null) }
     }
 
     /** VPN 授权弹窗的回执：交给 CoreController 唤醒正在等待的连接请求 */
@@ -292,6 +328,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        vpnStateReceiver?.let { runCatching { unregisterReceiver(it) } }
+        vpnStateReceiver = null
         bridge.shutdown()
         (web.parent as? ViewGroup)?.removeView(web)
         web.destroy()

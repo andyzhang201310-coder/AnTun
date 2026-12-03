@@ -272,6 +272,10 @@ object NativeOps {
         "coreConnections" -> CoreRest.connections(a.optInt("apiPort", 9090))
 
         "probeStatus" -> {
+            // 隧道是否还挂着系统里，必须与「出口通不通」分开报：
+            // 隧道被系统撤销后流量走直连，probeExit 仍然成功，只看 ok 会把
+            // 「VPN 已经没了但网还能上」当成健康，界面就一直停在已连接。
+            val tunActive = CoreVpnService.tunnelActive(activity)
             try {
                 val exit = CoreRest.probeExit()
                 JSONObject().apply {
@@ -282,6 +286,7 @@ object NativeOps {
                     put("city", "")
                     put("latency", exit.latency)
                     put("error", "")
+                    put("tunActive", tunActive)
                 }
             } catch (e: Throwable) {
                 JSONObject().apply {
@@ -289,6 +294,7 @@ object NativeOps {
                     put("error", e.message ?: "出口不可达")
                     // 内核已经不在监听 → 致命，前端应立即断开而不是继续重试
                     put("fatal", !CoreController.isRunning(activity))
+                    put("tunActive", tunActive)
                 }
             }
         }

@@ -230,6 +230,8 @@ export interface EngineAdapter {
   status(): Promise<ConnState>
   probe(onPoint: (p: LatencyPoint) => void): void
   stopProbe(): void
+  /** 立刻跑一次健康检查：App 回到前台时用它补齐后台期间被暂停的定时器 */
+  checkNow?(): void
   traffic?(): Promise<{ up: number; down: number; upRate?: number; downRate?: number }>
   /** 当前经过隧道的连接（首页「连接设备」面板） */
   connections?(): Promise<ConnSnapshot>

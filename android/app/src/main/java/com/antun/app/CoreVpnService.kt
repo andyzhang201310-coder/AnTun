@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -63,6 +65,17 @@ class CoreVpnService : VpnService() {
                 }, "antun-core").apply { start() }
             }
             ACTION_STOP -> {
+                // 通知栏「断开」是直接给服务的指令，前端并不知道：
+                // 不回报一声，用户从通知栏断开后回到 App 还看到「已连接」。
+                if (isRunning) {
+                    report(
+                        JSONObject().apply {
+                            put("ok", false)
+                            put("stopped", true)
+                            put("error", "已从通知栏断开")
+                        },
+                    )
+                }
                 // 停止放到工作线程：内核 Shutdown 会等各栈收尾，占着主线程会 ANR，
                 // 而 ANR 期间用户看到的就是「点了断开但界面毫无反应」。
                 Thread({ stopCore() }, "antun-stop").start()
@@ -328,7 +341,22 @@ class CoreVpnService : VpnService() {
     override fun onRevoke() {
         // 用户在系统设置里关掉 VPN，或被别的 VPN 抢占
         Log.w(TAG, "VPN revoked by system")
-        stopCore()
+        // 系统撤掉隧道后，流量会回落到直连：出口探测照样成功，
+        // 前端只看「能不能上网」会一直显示已连接，而状态栏的钥匙图标早就没了。
+        // 这里把事实直接报给前端，让它立刻复位（开了自动修复还会自动重连）。
+        // 只在内核确实跑起来之后才报：连接途中被撤销由 startCore 的失败分支负责。
+        if (isRunning) {
+            report(
+                JSONObject().apply {
+                    put("ok", false)
+                    put("revoked", true)
+                    put("error", "系统撤销了 VPN 隧道")
+                },
+            )
+        }
+        // stopCore 要等内核各协议栈收尾，而 onRevoke 是主线程回调：
+        // 直接在这里跑会卡住界面（ANR 期间用户看到的就是「断了但一直显示已连接」）。
+        Thread({ stopCore() }, "antun-revoke").start()
         super.onRevoke()
     }
 
@@ -369,6 +397,24 @@ class CoreVpnService : VpnService() {
 
         /** null 表示已授权，可直接 startService；否则是待启动的授权 Intent */
         fun prepare(ctx: Context): Intent? = VpnService.prepare(ctx)
+
+        /**
+         * 系统层面本应用的 VPN 隧道是否还在。
+         *
+         * 这是判断「状态栏钥匙图标还在不在」的同一份事实来源。
+         * 不能用「能不能上网」代替：隧道被撤销后流量会直连出去，
+         * 出口探测照样成功，界面于是继续显示已连接。
+         */
+        fun tunnelActive(ctx: Context): Boolean {
+            if (!isRunning) return false
+            val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return false
+            // 只要系统里还有一张带 VPN 传输的网络就算在：状态栏那把钥匙反映的
+            // 正是这件事。不能只看 activeNetwork —— 某些机型在没有把 VPN 设为
+            // 默认出口时，activeNetwork 仍报底层网络，会把正常连接误判成已断开。
+            return cm.allNetworks.any { net ->
+                cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            }
+        }
 
         fun start(ctx: Context, requestJson: String) {
             ctx.startService(

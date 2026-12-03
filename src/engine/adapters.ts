@@ -96,6 +96,7 @@ export class DesktopAdapter implements EngineAdapter {
   readonly id = 'desktop'
   readonly name = 'AnTun Core'
   private probeTimer: ReturnType<typeof setInterval> | null = null
+  private probeOnPoint: ((p: LatencyPoint) => void) | null = null
   private port: number
   private apiPort: number
   private connected = false
@@ -289,30 +290,53 @@ export class DesktopAdapter implements EngineAdapter {
   /** 定时健康检查：每 6 秒一次轻量 204 探测，连续 3 次失败才判定隧道失效 */
   probe(onPoint: (p: LatencyPoint) => void): void {
     this.stopProbe()
-    this.probeTimer = setInterval(async () => {
-      if (!this.connected || this.probing) return
-      this.probing = true
-      try {
-        const r = await this.desk.probeStatus(this.port, true) as CoreResult
-        if (r.ok) {
-          this.fails = 0
-          onPoint({ t: Date.now(), ms: r.latency })
-        } else if (r.fatal) {
-          // 核心进程已退出：没有重试价值，立即通知上层
+    this.probeOnPoint = onPoint
+    this.probeTimer = setInterval(() => { void this.tick() }, 6000)
+  }
+
+  /**
+   * 立刻跑一轮健康检查。
+   *
+   * 安卓壳在 onPause 里 pauseTimers，回到前台之前定时器完全不跑；
+   * resumeTimers 之后还要再等 6 秒才有第一次探测，这段时间界面显示的是
+   * 后台期间的旧状态。回到前台时主动补一次，用户看到的才是真实状态。
+   */
+  checkNow(): void {
+    void this.tick()
+  }
+
+  private async tick(): Promise<void> {
+    const onPoint = this.probeOnPoint
+    if (!onPoint || !this.connected || this.probing) return
+    this.probing = true
+    try {
+      const r = await this.desk.probeStatus(this.port, true) as CoreResult
+      // 隧道是否还在系统里，与「能不能上网」是两件事：
+      // 隧道被撤销后流量直连照样出得去，probeStatus 仍是 ok=true，
+      // 但状态栏的 VPN 钥匙图标已经没了 —— 只看 ok 会让界面一直假装已连接。
+      if (r.tunActive === false) {
+        this.fails = 0
+        window.dispatchEvent(new CustomEvent('antun-tunnel-lost', {
+          detail: 'VPN 隧道已被系统关闭（状态栏 VPN 图标消失）',
+        }))
+      } else if (r.ok) {
+        this.fails = 0
+        onPoint({ t: Date.now(), ms: r.latency })
+      } else if (r.fatal) {
+        // 核心进程已退出：没有重试价值，立即通知上层
+        this.fails = 0
+        window.dispatchEvent(new CustomEvent('antun-tunnel-lost', { detail: r.error }))
+      } else {
+        // 单次抖动（限速 / 丢包 / 系统休眠唤醒）不当作断线，
+        // 连续 3 次（约 18 秒）都出不去才判定隧道失效。
+        this.fails += 1
+        if (this.fails >= 3) {
           this.fails = 0
           window.dispatchEvent(new CustomEvent('antun-tunnel-lost', { detail: r.error }))
-        } else {
-          // 单次抖动（限速 / 丢包 / 系统休眠唤醒）不当作断线，
-          // 连续 3 次（约 18 秒）都出不去才判定隧道失效。
-          this.fails += 1
-          if (this.fails >= 3) {
-            this.fails = 0
-            window.dispatchEvent(new CustomEvent('antun-tunnel-lost', { detail: r.error }))
-          }
         }
-      } catch { /* 探测异常时保留状态，下轮再试 */ }
-      finally { this.probing = false }
-    }, 6000)
+      }
+    } catch { /* 探测异常时保留状态，下轮再试 */ }
+    finally { this.probing = false }
   }
 
   async traffic(): Promise<{ up: number; down: number; upRate: number; downRate: number }> {
@@ -337,6 +361,7 @@ export class DesktopAdapter implements EngineAdapter {
 
   stopProbe(): void {
     if (this.probeTimer) { clearInterval(this.probeTimer); this.probeTimer = null }
+    this.probeOnPoint = null
     this.fails = 0
     this.probing = false
   }
