@@ -347,6 +347,10 @@ html.tv .ver-dot { width: 13px; height: 13px; margin-right: 10px; box-shadow: 0 
 .home-options .field-row { flex-wrap: wrap; align-items: center; }
 .home-options .field-label { min-width: 150px; }
 .home-options .field-row > .switch, .home-options .field-row > .proto-select { margin-left: auto; }
+/* 协议选择器 / 「连接选项」标题与卡片之间的间距。
+   原来写成内联 style gap，电视端 Chromium 66 不支持 flex gap（Chrome 84 才有），
+   内联样式又压不过 html.tv 的兜底规则，三者就贴在一起了。 */
+.home-options.stack { gap: 16px; }
 
 /* ============ 已选节点（连接区） ============ */
 .home-node-pick {
@@ -609,6 +613,8 @@ html.tv .connect-arc circle { stroke-width: 3.94; }
 .log-time { color: var(--text-3); flex: none; }
 .log-tag { font-weight: 700; flex: none; width: 42px; }
 /* 诊断结果逐项行：桌面 12px，电视端在 html.tv 里放大 */
+/* 诊断按钮行：默认走 flex gap；电视端 gap 无效，改成按钮右外边距 */
+.diag-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .diag-item { font-size: 12px; }
 .diag-name { font-weight: 600; min-width: 96px; }
 
@@ -1040,7 +1046,11 @@ html.tv .qr-box { padding: 16px; }
 html.tv .qr-box svg { width: 380px !important; height: 380px !important; }
 html.tv .flag-option-hint, html.tv .flag-empty { font-size: 22px; }
 /* 首页右栏「连接选项」小标题、收藏空态、各处状态提示：原来是 13px / 12.5px / 12px 内联 */
-html.tv .connect-options-title { font-size: 26px !important; }
+/* 内联 style 写的 8px 在电视上等于没有：26px 的标题几乎压到卡片上 */
+html.tv .connect-options-title { font-size: 26px !important; margin-bottom: 20px !important; }
+/* 协议标签到下拉框同理：8px 的默认间距在 26px 字号下像挤在一起。
+   只作用于首页这一处，节点页/测速页的紧凑选择器（.compact）保持原样。 */
+html.tv .home-options .proto-label { margin-bottom: 16px; }
 html.tv .rate-value { font-size: 44px !important; margin-top: 8px; }
 html.tv .saved-empty-text { font-size: 24px !important; }
 html.tv .msg-line { font-size: 22px !important; }
@@ -1067,6 +1077,15 @@ html.tv .diag-name { min-width: 220px; }
    只写在 html.tv 下：桌面/手机的浏览器支持 gap，不受影响。 */
 html.tv .page-wrap.stack { gap: 0; }
 html.tv .page-wrap.stack > * + * { margin-top: 22px; }
+
+/* 首页：协议选择器 / 节点下拉 / 「连接选项」标题与卡片。
+   同样是 Chromium 66 不认 flex gap，靠兄弟外边距撑开，否则三段贴在一起。 */
+html.tv .home-options.stack { gap: 0; }
+html.tv .home-options.stack > * + * { margin-top: 24px; }
+
+/* 设置页网络诊断的两个按钮：gap 无效时它们会挤成一条，用右外边距补齐 */
+html.tv .diag-actions { gap: 0; }
+html.tv .diag-actions > .btn { margin-right: 18px; }
 
 /* 横向间距一律用「右外边距」而不是「左外边距」：容器里常有 margin-left:auto 的
    元素（开关贴右、排序框贴右），给兄弟加 margin-left 会把 auto 覆盖掉。 */

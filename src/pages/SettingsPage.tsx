@@ -904,7 +904,7 @@ export function SettingsPage() {
 
       {/* 网络诊断 */}
       <Card title={<><Activity size={16} />{t('diagTitle')}</>} sub={t('diagDesc')}>
-        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+        <div className="diag-actions">
           <button
             className="btn btn-outline btn-sm"
             disabled={!isDesk || !store.conn.connected || diagBusy !== null}

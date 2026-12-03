@@ -81,6 +81,22 @@ export async function engineDisconnect(): Promise<void> {
 }
 
 /**
+ * 原生侧已经主动拆掉隧道时，把界面状态同步复位。
+ *
+ * 自更新下载完成后，桌面端 Rust 会自己停核心并还原系统代理（安装器要杀进程，
+ * 走不到退出钩子）。这时前端并不知道，界面还停在「已连接」，所以由进度事件触发一次。
+ * 不能复用 `engineDisconnect()`：那会再向适配器发一次停止命令，而核心已经没了。
+ */
+export function engineMarkDisconnected(reason: string): void {
+  const s = useStore.getState()
+  if (!s.conn.connected && !s.conn.connecting) return
+  s.log('INFO', `disconnected by native: ${reason}`)
+  s.setConn(CLEARED_CONN)
+  useLive.getState().resetLive()
+  ;(window as any)._antunSyncTray?.()
+}
+
+/**
  * 按设置里的排序偏好排列候选端点。
  * WARP 端点是 anycast，"colo 优先"没有意义，退化为按地址排序便于人工核对。
  */

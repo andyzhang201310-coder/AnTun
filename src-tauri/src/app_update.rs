@@ -446,9 +446,8 @@ pub async fn app_update_install(app: AppHandle) -> Result<AppUpdateInfo, String>
 
 /// 等核心进程真正退出。
 ///
-/// 前端点「断开并更新」时会先调 `engineDisconnect()`，但适配器停掉 mihomo 是异步的，
-/// 紧接着就进到这里时进程可能还活着。直接判 `is_running` 会撞上这个竞态，
-/// 用户明明刚断开却被告知「请先断开连接」。这里给最多 5 秒的收敛窗口。
+/// 自更新会在下载完成后主动停核心（`core::stop_for_update`），停子进程是同步的，
+/// 这里留 5 秒收敛窗口兜底：真的没停下就别急着跑安装器，否则新旧进程会抢同一个端口。
 fn wait_core_idle(app: &AppHandle, max_wait: Duration) -> bool {
     let deadline = std::time::Instant::now() + max_wait;
     loop {
@@ -466,10 +465,6 @@ fn wait_core_idle(app: &AppHandle, max_wait: Duration) -> bool {
 }
 
 fn install_blocking(app: AppHandle) -> Result<AppUpdateInfo, String> {
-    if !wait_core_idle(&app, Duration::from_secs(5)) {
-        return Err("核心仍在运行，请断开连接后重试".into());
-    }
-
     let manifest = read_manifest()?;
     let current = env!("CARGO_PKG_VERSION").to_string();
     if !is_newer(&manifest.version, &current) {
@@ -515,6 +510,14 @@ fn install_blocking(app: AppHandle) -> Result<AppUpdateInfo, String> {
             let _ = std::fs::remove_file(&installer);
             return Err(format!("安装包校验失败：SHA256 不匹配（实际 {}）", actual_hash));
         }
+    }
+
+    // 安装包已在本地且校验通过，这时候才断：下载阶段必须保留隧道，
+    // 否则「只有连 VPN 才能访问 GitHub」的环境里会直接下载失败。
+    emit_progress(&app, "preparing", actual_size, actual_size, "安装包已就绪，正在断开连接");
+    crate::core::stop_for_update(&app);
+    if !wait_core_idle(&app, Duration::from_secs(5)) {
+        return Err("核心未能停止，请手动断开连接后重试".into());
     }
 
     emit_progress(&app, "installing", actual_size, actual_size, "正在安装，应用即将重启");

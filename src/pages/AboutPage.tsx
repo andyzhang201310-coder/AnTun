@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ShieldCheck, ExternalLink, Rocket, RefreshCw, Download } from 'lucide-react'
 import { useStore } from '../store'
-import { engineDisconnect } from '../engine/useEngine'
+import { engineMarkDisconnected } from '../engine/useEngine'
 import { tr } from '../i18n'
 import { Card } from '../components/ui'
 import { formatBytes } from '../backup'
@@ -43,7 +43,7 @@ export function AboutPage() {
   const t = (k: string, vars?: Record<string, string | number>) => tr(k, store.settings.lang, vars)
   const isDesk = !!(window as any).AnTunDesktop?.isDesktop
   const isAndroid = /Android/i.test(navigator.userAgent)
-  // 隧道是否占用中：不再拿它禁用更新按钮，只用来切换按钮文案（点了会自动断开）
+  // 隧道是否占用中：只用来切换按钮文案。下载阶段保持连接，断开发生在安装包就绪之后
   const liveConn = store.conn.connected || store.conn.connecting
   // Android 桥接层伪装成 AnTunDesktop，所以这里不能只看 isDesk：
   // 真机与模拟器 UA 都带 Android，必须让「关于」页的更新卡片在手机上也能用。
@@ -89,7 +89,12 @@ export function AboutPage() {
      * 浏览器里预览、或原生桥初始化稍慢时都会命中。
      */
     desk?.appInfo?.().then((info: AppInfo) => setAppVersion(info.version)).catch(() => {})
-    desk?.onAppUpdateProgress?.((p: AppUpdateProgress) => setAppProgress(p))
+    desk?.onAppUpdateProgress?.((p: AppUpdateProgress) => {
+      setAppProgress(p)
+      // 原生在「下载完、校验过」之后才主动拆隧道（preparing）。
+      // 这里同步复位界面，否则隧道已经没了、卡片还显示已连接。
+      if (p.phase === 'preparing') engineMarkDisconnected('app update')
+    })
     // 进页面自动检查一次：Rust 侧已改成 async（spawn_blocking + 直连/镜像并发），
     // 不会再像以前那样把窗口卡成「未响应」
     void runCheck(true)
@@ -101,10 +106,11 @@ export function AboutPage() {
   /**
    * 应用自更新。
    *
-   * 以前按钮在「已连接 / 连接中」时直接禁用，只挂一句「更新前请断开连接」的 title ——
-   * 用户正靠这个连接上网，等于这条更新路径永远走不通。现在改成点了自动拆隧道：
-   * 安装器会杀掉本进程，走不到退出钩子，代理快照必须在这里先还原，
-   * 否则装完系统代理仍指向一个已经没了的本地端口，表现为「装完就没网」。
+   * 旧流程是「先断开再下载」，在「必须连 VPN 才能访问 GitHub」的网络里等于把
+   * 下载路径一起切断，永远更新不了。现在改成：
+   * - 桌面端：保持连接下载并校验，Rust 在安装包就绪后才停核心、还原系统代理
+   *   （安装器会杀掉本进程、走不到退出钩子，代理快照必须提前还原）；
+   * - 安卓端：全程不断开，安装 APK 时系统会杀掉本进程，VpnService 随之销毁。
    */
   const installAppUpdate = async () => {
     const desk = (window as any).AnTunDesktop
@@ -118,11 +124,6 @@ export function AboutPage() {
       message: isAndroid ? t('appUpdateDownloadingAndroid') : t('appInstalling'),
     })
     try {
-      if (wasLive) {
-        // total 给 0：断开阶段还没有下载量，确定态进度条会僵在 0%，看起来像卡住
-        setAppProgress({ phase: 'preparing', downloaded: 0, total: 0, message: t('appUpdateDisconnecting') })
-        await engineDisconnect()
-      }
       const res: any = await desk.appUpdateInstall()
       // Android 的返回体里带 ok / needsPermission / message：
       // 系统安装权限没开时原生会先跳设置页，这里必须把原因说清楚，不能显示「安装成功」。
@@ -134,10 +135,11 @@ export function AboutPage() {
     } catch (e: any) {
       setAppProgress(null)
       const message = e?.message || String(e)
-      // 连接是被这次更新主动断掉的，失败后要明确告诉用户可以重连，别让用户以为网络坏了
+      // 只有「原生已经断开过」才提示可以重连；下载阶段就失败的话连接还在，别误导
+      const offline = wasLive && !useStore.getState().conn.connected
       setAppMsg({
         ok: false,
-        text: wasLive ? t('appUpdateFailDisconnected', { msg: message }) : t('appUpdateFail', { msg: message }),
+        text: offline ? t('appUpdateFailDisconnected', { msg: message }) : t('appUpdateFail', { msg: message }),
       })
       store.log('ERROR', `app update failed: ${message}`)
     } finally {

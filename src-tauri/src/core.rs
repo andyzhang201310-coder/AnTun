@@ -1202,6 +1202,26 @@ pub fn core_cancel_connect(app: AppHandle) {
     let _ = restore_system_proxy(&app);
 }
 
+/// 自更新专用：停核心并还原系统代理。
+///
+/// **必须在安装包下载、校验都完成之后才调用**。有些网络环境只有连上 VPN 才能访问
+/// GitHub，提前断开等于把下载路径一起切断——旧流程「先断开再下载」在这些环境里
+/// 永远走不通，用户只能看到下载失败。
+pub(crate) fn stop_for_update(app: &AppHandle) {
+    if let Some(state) = app.try_state::<CoreState>() {
+        stop_child(state.inner());
+        // 口令随会话失效：停止后旧口令不再对应任何东西
+        if let Ok(mut guard) = state.api_secret.lock() {
+            guard.clear();
+        }
+    }
+    // Psiphon 出口与核心同生命周期
+    crate::psiphon::stop(app);
+    // 安装器会杀掉本进程、走不到退出钩子：代理快照必须现在就还原，
+    // 否则装完系统代理仍指向已经消失的本地端口，表现为「装完就没网」
+    let _ = restore_system_proxy(app);
+}
+
 /// 停止核心进程
 #[tauri::command]
 pub fn core_stop(app: AppHandle, state: tauri::State<'_, CoreState>) -> Result<(), String> {

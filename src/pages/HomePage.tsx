@@ -585,7 +585,7 @@ export function HomePage() {
           </div>
         </div>
 
-        <div className="stack home-options" style={{ gap: 16 }}>
+        <div className="stack home-options">
           <ProtocolSelect
             value={settings.proto}
             onChange={(p) => store.setSetting('proto', p)}

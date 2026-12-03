@@ -146,7 +146,7 @@ export interface AppUpdateInfo {
 }
 
 export interface AppUpdateProgress {
-  /** preparing 是前端在下载前拆隧道、还原系统代理的阶段 */
+  /** preparing 是原生在安装包下载校验完成后拆隧道、还原系统代理的阶段 */
   phase: 'preparing' | 'downloading' | 'installing'
   downloaded: number
   total: number
