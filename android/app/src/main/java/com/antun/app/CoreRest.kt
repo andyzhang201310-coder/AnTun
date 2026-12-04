@@ -67,6 +67,28 @@ object CoreRest {
     fun version(apiPort: Int): String? = get(apiPort, "/version", 800)?.optString("version")
 
     /**
+     * 触发 file rule-provider 从磁盘重新加载（PUT /providers/rules/<name>）。
+     *
+     * B 方案快速连接：内核以空 provider 占位秒起，隧道通后再把真实清单写盘，
+     * 逐个 reload 让规则生效。11 万条加载发生在后台线程，不占连接耗时。
+     *
+     * file provider 的 reload 会重新 open(path)，所以 [CnDirect.materialize] 的
+     * 原子替换（tmp → rename）不会影响它。返回是否 2xx。
+     */
+    fun reloadProvider(apiPort: Int, name: String, timeoutMs: Int = 20000): Boolean = runCatching {
+        val conn = URL("http://127.0.0.1:$apiPort/providers/rules/$name").openConnection() as HttpURLConnection
+        conn.requestMethod = "PUT"
+        conn.connectTimeout = 1500
+        conn.readTimeout = timeoutMs
+        if (secret.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $secret")
+        try {
+            conn.responseCode in 200..299
+        } finally {
+            runCatching { conn.disconnect() }
+        }
+    }.getOrDefault(false)
+
+    /**
      * 瞬时速率 + 累计流量。
      * mihomo 的 /traffic 一行里同时带 up/down（本秒增量）与 upTotal/downTotal，
      * 所以一次请求就够，不必再为累计量多打一次 /connections。

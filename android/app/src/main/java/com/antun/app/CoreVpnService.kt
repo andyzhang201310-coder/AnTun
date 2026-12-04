@@ -142,17 +142,19 @@ class CoreVpnService : VpnService() {
         ApiAuth.store(this, apiSecret)
         CoreRest.secret = apiSecret
 
-        // ★ 建 TUN 之前先把出口验证一遍。
-        // TUN 一旦 establish()，0.0.0.0/0 的路由立刻生效：节点不可用时整机流量
-        // 全进黑洞（电视上连 adb 都会断，要等一两分钟网络才回来）。而 TUN 的 fd
-        // 只能在建立时交给内核，没法「先建后补」——所以先在无 TUN 形态下把节点
-        // 跑通，不通就当场失败，系统网络一点不受影响。
-        preflightEgress(req, apiPort, apiSecret, adProvider)
+        // ★ B 方案（快速连接）：不再做「建 TUN 前的出口预检」。
+        // 1.9.32 加预检是为防电视断网，但它多一次内核启停 + 端口释放等待，
+        // 1.9.36 规则集扩到 11 万条后预检单项涨到 6s，是连接变慢的主因。
+        // B 方案把出口校验放回隧道建成之后（traceThroughTunnel 仍在），
+        // 节点不通会在 trace 阶段失败并走 stopCore 收回 TUN，不会永久留黑洞。
+        // A 方案（最小预检）保留在 preflightEgress()，把 FAST_CONNECT 改 false 即回退。
+        if (!FAST_CONNECT) preflightEgress(req, apiPort, apiSecret, adProvider)
 
-        // 国内分流规则集：预检通过后才落盘（节点不通时连这 1.5 MB 都不用写）。
-        // 必须落在 filesDir 之内 —— 内核 home 就是 filesDir，mihomo 只允许 file
-        // provider 读 home 内的文件（SAFE_PATHS），放到外面会直接拒绝加载。
-        val rulesDir = materializeRules()
+        // 国内分流规则集：必须落在 filesDir 之内 —— 内核 home 就是 filesDir，
+        // mihomo 只允许 file provider 读 home 内的文件（SAFE_PATHS）。
+        // B 方案先落**空占位**（每份只有 `payload:` 9 字节），内核秒起；
+        // 隧道通后再在后台写真实清单并 PUT /providers/rules/{name} 热加载。
+        val rulesDir = materializeRules(empty = FAST_CONNECT)
 
         val builder = Builder()
             .setSession("AnTun")
@@ -240,6 +242,11 @@ class CoreVpnService : VpnService() {
                 put("session", req.optString("protocol", "wg").uppercase() + " · WARP")
             },
         )
+        // B 方案：连接已成功上报（用户已经拿到「已连接」），此时才在后台把
+        // 11 万条规则写盘并热加载。这一段不占连接耗时；热加载期间少量连接可能
+        // 暂时按 MATCH,PROXY 走，量级是毫秒，用户感知不到。
+        if (FAST_CONNECT && rulesDir != null) lazyLoadRules(apiPort)
+
         // 连上之后把通知文案换成真实出口：TV 上用户没有状态栏可看，常驻通知就是唯一的状态指示
         notifyText(
             buildString {
@@ -248,6 +255,32 @@ class CoreVpnService : VpnService() {
                 if (probe.colo.isNotEmpty()) append(" · ").append(probe.colo)
             },
         )
+    }
+
+    /**
+     * 后台把真实规则集写盘 + 逐个热加载（B 方案专用）。
+     *
+     * 在独立线程跑，不阻塞 startCore 的上报；写盘走 CnDirect 的 tmp→rename，
+     * 内核 reload 时会重新 open(path)，不会读到半截文件。任一 provider 失败
+     * 只记日志不重连 —— 规则判据缺失时仍按 MATCH,PROXY 全走代理，不影响连通。
+     */
+    private fun lazyLoadRules(apiPort: Int) {
+        Thread({
+            val started = System.currentTimeMillis()
+            runCatching {
+                // 空占位 → 全量（proxy / cn-domain / cn-ip / lan）
+                if (materializeRules(empty = false) == null) {
+                    Log.w(TAG, "lazy rules: 规则集落盘失败，本次保持空规则（全走代理）")
+                    return@Thread
+                }
+                var ok = 0
+                for (name in arrayOf("lan", "proxy", "cn-ip", "cn-domain")) {
+                    val success = CoreRest.reloadProvider(apiPort, name)
+                    if (success) ok++ else Log.w(TAG, "lazy rules: $name reload 失败")
+                }
+                Log.i(TAG, "lazy rules: $ok/4 providers reloaded in ${System.currentTimeMillis() - started}ms")
+            }.onFailure { Log.w(TAG, "lazy rules failed", it) }
+        }, "antun-lazy-rules").start()
     }
 
     /** 轮询 /version，确认 mihomo 的 REST 控制口真的活了 */    private fun awaitController(port: Int, timeoutMs: Long, apiSecret: String): Boolean {
@@ -297,10 +330,13 @@ class CoreVpnService : VpnService() {
      * 必须落在 filesDir 之内 —— 内核 home 是 filesDir，mihomo 只允许 file provider
      * 读 home 内的文件（SAFE_PATHS），放到外面会报 `path is not subpath of home
      * directory` 并拒绝加载，国内判据整段失效。
+     *
+     * @param empty true 只写空占位（`payload:`），让内核秒起；隧道通后由
+     *   [lazyLoadRules] 写全量并热加载。
      */
-    private fun materializeRules(): String? {
+    private fun materializeRules(empty: Boolean = false): String? {
         val dir = File(filesDir, "antun/rules")
-        return if (CnDirect.materialize(this, dir)) {
+        return if (CnDirect.materialize(this, dir, empty = empty)) {
             dir.absolutePath
         } else {
             Log.w(TAG, "规则集落盘失败，本次回落硬编码内网段")
@@ -548,6 +584,12 @@ class CoreVpnService : VpnService() {
 
     companion object {
         private const val TAG = "AnTunCore"
+        /**
+         * 快速连接开关（B 方案）。
+         * true = 不建 TUN 前预检 + 内核以空规则集秒起 + 连上后后台热加载；
+         * false = 回退到 A 方案（最小配置预检，见 plan-a-baseline）。
+         */
+        private const val FAST_CONNECT = true
         /** 出口校验目标：预检与连接后校验都用它，两条路径对「通」的定义才一致 */
         private const val TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
         const val CHANNEL_ID = "antun_vpn"

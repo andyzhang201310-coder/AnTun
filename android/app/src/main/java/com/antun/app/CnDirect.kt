@@ -96,13 +96,24 @@ object CnDirect {
      *
      * 注意 `dir` 必须在内核 home（`NativeCore.init` 传入的 filesDir）之内，
      * 否则 mihomo 会以 `path is not subpath of home directory` 拒绝加载。
+     *
+     * @param empty 只写 `payload:` 空占位。B 方案（快速连接）用：启动配置里保留
+     *   rule-providers 定义与 RULE-SET 引用，但文件是空的 —— 内核解析 9 字节而非
+     *   1.5 MB，实测启动 27ms。隧道通后再写真实内容并 `PUT /providers/rules/{name}`
+     *   热加载（ruleCount 0 → 110098 已验证）。空占位也保证上一轮的真实规则不会
+     *   在新一轮里被顺带加载。
      */
-    fun materialize(context: Context, dir: File): Boolean = runCatching {
+    fun materialize(context: Context, dir: File, empty: Boolean = false): Boolean = runCatching {
         dir.mkdirs()
-        writeProvider(File(dir, "proxy.yaml"), proxyDomains(context)) { "+.$it" }
-        writeProvider(File(dir, "cn-domain.yaml"), domains(context)) { "+.$it" }
-        writeProvider(File(dir, "cn-ip.yaml"), ipCidrs(context)) { it }
-        writeProvider(File(dir, "lan.yaml"), LAN_RULES) { it }
+        val names = listOf("proxy.yaml", "cn-domain.yaml", "cn-ip.yaml", "lan.yaml")
+        if (empty) {
+            for (name in names) File(dir, name).writeText("payload:\n")
+        } else {
+            writeProvider(File(dir, "proxy.yaml"), proxyDomains(context)) { "+.$it" }
+            writeProvider(File(dir, "cn-domain.yaml"), domains(context)) { "+.$it" }
+            writeProvider(File(dir, "cn-ip.yaml"), ipCidrs(context)) { it }
+            writeProvider(File(dir, "lan.yaml"), LAN_RULES) { it }
+        }
         true
     }.getOrElse { false }
 

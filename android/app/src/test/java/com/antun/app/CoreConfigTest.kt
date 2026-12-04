@@ -391,6 +391,28 @@ class CoreConfigTest {
         assertTrue("正式连接必须有 tun 段", yaml.contains("tun:"))
     }
 
+    @Test
+    fun `B 方案正式配置带 RULE-SET 引用但 provider 文件为空`() {
+        // 快速连接：内核启动配置与 A 方案完全一致（rule-providers + RULE-SET），
+        // 区别只在磁盘上的 provider 文件内容 —— 启动时是 `payload:` 空占位，
+        // 隧道通后由 CoreRest.reloadProvider 热加载真实清单。
+        // 本用例固化「配置必须仍带全部引用」，否则热加载完了也没有规则命中它们。
+        val yaml = CoreConfig.render(
+            req(proxyMode = "bypass-mainland"),
+            42,
+            "s",
+            rulesDir = "/data/rules",
+        )
+        assertTrue("必须保留 rule-providers 段供热加载", yaml.contains("rule-providers:"))
+        assertTrue("必须保留内网 RULE-SET", yaml.contains("RULE-SET,lan,DIRECT"))
+        assertTrue("必须保留强制代理 RULE-SET", yaml.contains("RULE-SET,proxy,PROXY"))
+        assertTrue("必须保留国内 IP RULE-SET", yaml.contains("RULE-SET,cn-ip,DIRECT"))
+        assertTrue("必须保留国内域名 RULE-SET", yaml.contains("RULE-SET,cn-domain,DIRECT"))
+        assertTrue("DNS 必须引用 cn-domain 供热加载后生效", yaml.contains("\"rule-set:cn-domain\""))
+        assertTrue("必须仍用 MATCH,PROXY 兜底", yaml.contains("  - MATCH,PROXY"))
+        write("fast-connect.yaml", yaml)
+    }
+
     private fun write(name: String, text: String) {
         File("build/antun-test-config").mkdirs()
         File("build/antun-test-config/$name").writeText(text)
