@@ -246,6 +246,8 @@ export interface ConnectOptions {
   captureMode: CaptureMode
   psiphon: boolean
   settings: Settings
+  /** 规则页的用户自定义规则（含内置），渲染配置时只取非内置且启用的那些 */
+  rules?: Rule[]
 }
 
 /** 平台信息 */

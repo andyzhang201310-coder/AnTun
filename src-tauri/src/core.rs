@@ -973,6 +973,73 @@ fn render_dns(dns_mode: &str, dns_custom: &str, guard: bool, ipv6: bool, cn_poli
     s
 }
 
+/// 用户自定义规则（规则页「添加规则」+ 直连/代理域名，前端已过滤成生效的那些）。
+///
+/// 只承载用户显式配置；内置规则（内网直连、DOMAIN-SUFFIX local、MATCH）由
+/// `render_config` 硬编码，不进这里 —— 两处都写会重复，而且用户关掉内置开关时
+/// 也拦不住硬编码那份（内网直连是兜底，关掉会直接断局域网访问）。
+#[derive(serde::Deserialize, Clone, Debug)]
+pub struct UserRule {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub policy: String,
+}
+
+// 不含 GEOSITE：本项目刻意不带 geosite 数据文件（避免首次下载失败），
+// 写了这条规则内核会因缺数据加载失败 —— 用户看到的是「连不上」，没有别的线索。
+const USER_RULE_TYPES: [&str; 5] = [
+    "DOMAIN-SUFFIX",
+    "DOMAIN-KEYWORD",
+    "IP-CIDR",
+    "PROCESS-NAME",
+    "MATCH",
+];
+const USER_RULE_POLICIES: [&str; 3] = ["DIRECT", "WARP", "REJECT"];
+
+/// 把用户规则渲染成 rules 段的行。
+///
+/// 返回 `(非 MATCH 行, MATCH 行)`：MATCH 必须整体排在最后，否则它后面的规则
+/// 永远命中不到；用户写了 MATCH 就用用户的，没写则回落到默认的 `MATCH,PROXY`。
+///
+/// 校验口径与前端 `engine/userRules.ts` 一致，这里再审一遍是因为配置是最终产物：
+/// 一条含逗号或换行的取值就能让整份 YAML 解析失败，内核起不来 = 连不上。
+#[allow(clippy::type_complexity)]
+fn render_user_rules(rules: &[UserRule]) -> (String, Option<String>) {
+    let mut body = String::new();
+    let mut catch_all: Option<String> = None;
+
+    for r in rules {
+        let kind = r.kind.trim().to_ascii_uppercase();
+        let policy = r.policy.trim().to_ascii_uppercase();
+        if !USER_RULE_TYPES.contains(&kind.as_str()) || !USER_RULE_POLICIES.contains(&policy.as_str()) {
+            continue;
+        }
+        if kind == "MATCH" {
+            // 多条 MATCH 只认第一条：后面的本来也命中不到
+            if catch_all.is_none() {
+                catch_all = Some(format!("  - MATCH,{policy}\n"));
+            }
+            continue;
+        }
+        let value = r.value.trim();
+        // 逗号会多拆出一段、换行会截断整份 YAML、`#` 后面全被当注释吃掉
+        if value.is_empty() || value.chars().any(|c| c == ',' || c == '#' || c == '\n' || c == '\r') {
+            continue;
+        }
+        // IP-CIDR 不带 no-resolve 会先把域名解析成 IP 再匹配，等于给每条连接
+        // 多一次 DNS 查询；用户写 IP 段的本意基本都是「按目标地址分流」。
+        if kind == "IP-CIDR" {
+            body.push_str(&format!("  - {kind},{value},{policy},no-resolve\n"));
+        } else {
+            body.push_str(&format!("  - {kind},{value},{policy}\n"));
+        }
+    }
+    (body, catch_all)
+}
+
 /// 渲染 mihomo 配置：支持 WG / AWG / GOOL / MASQUE H3 / H2 / in-MASQUE。
 /// 不依赖 GEOSITE/GEOIP 数据文件，避免首次下载失败；「国内直连」用内置静态清单
 /// （`cn_direct.rs`）实现同样的效果。
@@ -996,6 +1063,8 @@ fn render_config(
     ad_block: bool,
     // 代理模式：custom（默认，全部走代理）/ bypass-mainland（国内域名直连）/ global
     proxy_mode: &str,
+    // 用户自定义规则：只有 custom 模式会带内容（见前端 buildUserRules）
+    user_rules: &[UserRule],
     api_secret: &str,
 ) -> String {
     let effective_mtu = if mtu > 0 { mtu } else { 1280 };
@@ -1135,6 +1204,18 @@ fn render_config(
         String::new()
     };
 
+    // 用户自定义规则：只认 custom 模式。bypass-mainland / global 由本函数按模式
+    // 注入固定规则，这时再插用户规则会和模式语义打架（切了全局却被旧规则截走）。
+    // 位置在内网直连之后、广告之前：用户显式写的优先于内置默认行为，
+    // 但不能抢在内网 IP 前面（否则配错一条就把局域网访问切断）。
+    let (user_body, user_match) = if proxy_mode == "custom" {
+        render_user_rules(user_rules)
+    } else {
+        (String::new(), None)
+    };
+    // 用户写了 MATCH 就用它兜底，否则回落到默认的「其余全走代理」
+    let match_rule = user_match.unwrap_or_else(|| String::from("  - MATCH,PROXY\n"));
+
     format!(
         r#"# AnTun 自动生成的配置（请勿手动修改）· protocol={protocol}
 mixed-port: {port}
@@ -1168,8 +1249,7 @@ rules:
   - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
   - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
   - DOMAIN-SUFFIX,local,DIRECT
-{ad_rule}{cn_rules}  - MATCH,PROXY
-{tun_block}"#,
+{user_body}{ad_rule}{cn_rules}{match_rule}{tun_block}"#,
         protocol = protocol,
         port = port,
         api_port = api_port,
@@ -1185,6 +1265,8 @@ rules:
         ad_provider = ad_provider,
         ad_rule = ad_rule,
         cn_rules = cn_rules,
+        user_body = user_body,
+        match_rule = match_rule,
     )
 }
 
@@ -1656,6 +1738,8 @@ struct ConnectArgs {
     ad_block: bool,
     /// 代理模式：custom / bypass-mainland（国内域名直连）/ global
     proxy_mode: String,
+    /// 用户自定义规则（规则页 + 直连/代理域名），仅 custom 模式参与渲染
+    rules: Vec<UserRule>,
 }
 
 /// 真正建立连接：下载核心 → 写配置 → 启动 → 通过代理探测出口
@@ -1688,6 +1772,9 @@ pub async fn core_connect(
     capture_mode: Option<String>,
     ad_block: Option<bool>,
     proxy_mode: Option<String>,
+    // 用户自定义规则：前端只传生效的那些（非内置 + 已启用 + 已清洗），
+    // 原生在 render_user_rules 里再按类型/策略白名单过一遍。
+    rules: Option<Vec<UserRule>>,
 ) -> Result<CoreResult, String> {
     let cred = fill_defaults(cred);
     let src = crate::credential::source_of(&cred).to_string();
@@ -1714,6 +1801,7 @@ pub async fn core_connect(
         capture_mode: capture_mode.unwrap_or_else(|| "proxy".into()),
         ad_block: ad_block.unwrap_or(false),
         proxy_mode: proxy_mode.unwrap_or_else(|| "custom".into()),
+        rules: rules.unwrap_or_default(),
     };
 
     // 连接全过程是同步阻塞的（起 Psiphon 进程、等隧道、起核心、轮询出口），
@@ -1890,6 +1978,7 @@ fn attempt_connect(
         &a.capture_mode,
         a.ad_block,
         &a.proxy_mode,
+        &a.rules,
         &api_secret,
     );
     let cfg_path = config_path(app)?;
@@ -2457,6 +2546,7 @@ mod tests {
             capture,
             ad_block,
             proxy_mode,
+            &[],
             "test-secret",
         );
         // 排障用：把渲染结果落盘，方便拿真实内核跑 `mihomo -t -f` 校验
@@ -2464,6 +2554,112 @@ mod tests {
             let _ = std::fs::write(&p, &cfg);
         }
         cfg
+    }
+
+    /// 带用户规则的渲染（其余参数固定，便于断言规则段的相对顺序）
+    fn cfg_rules(rules: &[UserRule], proxy_mode: &str) -> String {
+        let cred = builtin_credential();
+        let cfg = render_config(
+            &cred,
+            "wg",
+            7890,
+            9090,
+            1280,
+            false,
+            None,
+            "preset",
+            "",
+            true,
+            "v4",
+            "warp",
+            false,
+            None,
+            "proxy",
+            true,
+            proxy_mode,
+            rules,
+            "test-secret",
+        );
+        // 排障用：拿这份产物跑 `mihomo -t -f`，确认用户规则拼进去后 YAML 仍合法
+        if let Ok(p) = std::env::var("ANTUN_DUMP_RULES_CFG") {
+            let _ = std::fs::write(&p, &cfg);
+        }
+        cfg
+    }
+
+    #[test]
+    fn user_rules_land_between_lan_and_ad_block() {
+        let rules = vec![
+            UserRule { kind: "DOMAIN-SUFFIX".into(), value: "example.com".into(), policy: "REJECT".into() },
+            UserRule { kind: "IP-CIDR".into(), value: "1.2.3.0/24".into(), policy: "DIRECT".into() },
+        ];
+        let cfg = cfg_rules(&rules, "custom");
+        let lan = cfg.find("  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve").expect("缺少内网直连");
+        let domain = cfg.find("  - DOMAIN-SUFFIX,example.com,REJECT").expect("缺少用户域名规则");
+        // IP-CIDR 必须自动补 no-resolve，否则每条连接都多一次 DNS 查询
+        let ip = cfg.find("  - IP-CIDR,1.2.3.0/24,DIRECT,no-resolve").expect("IP-CIDR 缺少 no-resolve");
+        let ad = cfg.find("  - RULE-SET,adblock,REJECT").expect("缺少广告规则");
+        let m = cfg.find("  - MATCH,PROXY").expect("缺少 MATCH");
+        assert!(lan < domain, "用户规则不能抢在内网直连之前");
+        assert!(domain < ip && ip < ad, "用户规则要在广告拦截之前（显式配置优先）");
+        assert!(ad < m, "用户规则必须在 MATCH 之前，否则永远命中不到");
+    }
+
+    #[test]
+    fn user_match_replaces_default_match() {
+        let rules = vec![UserRule { kind: "MATCH".into(), value: "".into(), policy: "DIRECT".into() }];
+        let cfg = cfg_rules(&rules, "custom");
+        assert!(cfg.contains("  - MATCH,DIRECT"), "用户的 MATCH 应生效");
+        assert!(!cfg.contains("  - MATCH,PROXY"), "默认 MATCH 应让位给用户的");
+        assert_eq!(cfg.matches("\n  - MATCH,").count(), 1, "MATCH 只能有一条");
+    }
+
+    #[test]
+    fn user_rules_only_apply_in_custom_mode() {
+        let rules = vec![UserRule {
+            kind: "DOMAIN-SUFFIX".into(),
+            value: "example.com".into(),
+            policy: "REJECT".into(),
+        }];
+        for mode in ["bypass-mainland", "global"] {
+            let cfg = cfg_rules(&rules, mode);
+            assert!(!cfg.contains("example.com"), "{mode} 模式不该插入用户规则");
+        }
+    }
+
+    #[test]
+    fn user_rule_deserializes_from_frontend_payload() {
+        // 前端经 invoke 传的就是这个形状；字段名对不上会静默变成空规则
+        let raw = r#"[{"type":"DOMAIN-SUFFIX","value":"a.com","policy":"WARP"},
+                      {"type":"MATCH","value":"","policy":"DIRECT"}]"#;
+        let rules: Vec<UserRule> = serde_json::from_str(raw).expect("解析失败");
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].kind, "DOMAIN-SUFFIX");
+        assert_eq!(rules[0].value, "a.com");
+        assert_eq!(rules[0].policy, "WARP");
+        assert_eq!(rules[1].kind, "MATCH");
+    }
+
+    #[test]
+    fn malformed_user_rules_are_dropped() {
+        let rules = vec![
+            // 未知类型 / 未知策略
+            UserRule { kind: "DOMAIN-REGEX".into(), value: "a.com".into(), policy: "WARP".into() },
+            UserRule { kind: "DOMAIN-SUFFIX".into(), value: "b.com".into(), policy: "PROXY".into() },
+            // 取值含逗号 → 会多拆出一段，整行失效
+            UserRule { kind: "DOMAIN-SUFFIX".into(), value: "c.com,REJECT".into(), policy: "WARP".into() },
+            // 空取值
+            UserRule { kind: "DOMAIN-SUFFIX".into(), value: "  ".into(), policy: "WARP".into() },
+            // `#` 之后会被 YAML 当注释吃掉，值只剩半截
+            UserRule { kind: "DOMAIN-SUFFIX".into(), value: "d.com #x".into(), policy: "WARP".into() },
+            // 唯一合法的一条
+            UserRule { kind: "DOMAIN-KEYWORD".into(), value: "github".into(), policy: "WARP".into() },
+        ];
+        // 直接断言渲染产物：拿整份配置做子串判断会被广告清单里的长域名误伤
+        let (body, catch_all) = render_user_rules(&rules);
+        assert_eq!(body, "  - DOMAIN-KEYWORD,github,WARP\n", "只有合法规则能进配置");
+        assert!(catch_all.is_none());
+        assert!(cfg_rules(&rules, "custom").contains("  - DOMAIN-KEYWORD,github,WARP"));
     }
 
     #[test]

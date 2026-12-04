@@ -71,7 +71,6 @@ const DEFAULT_RULES: Rule[] = [
   { id: 'b1', type: 'IP-CIDR', value: '10.0.0.0/8', policy: 'DIRECT', enabled: true, builtin: true },
   { id: 'b2', type: 'IP-CIDR', value: '192.168.0.0/16', policy: 'DIRECT', enabled: true, builtin: true },
   { id: 'b3', type: 'DOMAIN-SUFFIX', value: 'local', policy: 'DIRECT', enabled: true, builtin: true },
-  { id: 'b4', type: 'GEOSITE', value: 'cn', policy: 'DIRECT', enabled: true, builtin: true },
   { id: 'b5', type: 'MATCH', value: '', policy: 'WARP', enabled: true, builtin: true },
 ]
 
@@ -416,7 +415,13 @@ export const useStore = create<AppStore>()(
           subNodes: arr(saved.subNodes, current.subNodes),
           subscriptions: arr(saved.subscriptions, current.subscriptions),
           savedNodes: arr(saved.savedNodes, current.savedNodes),
-          rules: arr(saved.rules, current.rules),
+          // 内置规则以代码为准：它们的实际行为写死在两端 render_config 里，
+          // 存进本地存档只会造成「界面上关掉了、实际还在生效」的假象。
+          // 这里只保留用户自己加的规则，内置那几条每次启动按 DEFAULT_RULES 重建。
+          rules: [
+            ...arr<Rule>(saved.rules, []).filter((r) => r && !r.builtin && typeof r.value === 'string'),
+            ...current.rules.filter((r) => r.builtin),
+          ],
           coloLog: obj(saved.coloLog, current.coloLog),
           allowedCountries: arr(saved.allowedCountries, current.allowedCountries),
           nodeStats: obj(saved.nodeStats, current.nodeStats),

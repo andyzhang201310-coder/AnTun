@@ -178,6 +178,12 @@ export interface NetOptions {
   adBlock?: boolean
   /** 代理模式：custom 全部走代理 / bypass-mainland 国内域名直连 / global */
   proxyMode?: 'custom' | 'bypass-mainland' | 'global'
+  /**
+   * 用户自定义规则（仅 proxyMode=custom 时有内容）。
+   * 由 `engine/userRules.ts::buildUserRules` 生成，原生侧会再按白名单校验一遍，
+   * 拼在广告拦截与 MATCH 之前。
+   */
+  rules?: { type: string; value: string; policy: string }[]
 }
 
 /** 局域网共享状态（二维码内容就是这个 url） */
@@ -373,6 +379,7 @@ export function initDesktopBridge() {
         captureMode: net?.captureMode ?? 'proxy',
         adBlock: net?.adBlock ?? false,
         proxyMode: net?.proxyMode ?? 'custom',
+        rules: net?.rules ?? [],
       }),
     coreStop: () => invoke<void>('core_stop'),
     coreCancelConnect: () => invoke<void>('core_cancel_connect'),

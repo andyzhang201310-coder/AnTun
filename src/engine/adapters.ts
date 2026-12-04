@@ -1,6 +1,7 @@
 import type { EngineAdapter, ConnectOptions, ConnState, Endpoint, LatencyPoint, Protocol, Platform, ConnSnapshot } from '../types'
 import { newId } from '../store'
 import type { CoreResult, WarpCredential } from '../desktop'
+import { buildUserRules } from './userRules'
 
 /**
  * Cloudflare WARP 真实端点池：从 engage.cloudflareclient.com 解析出的官方 anycast 地址段。
@@ -190,6 +191,7 @@ export class DesktopAdapter implements EngineAdapter {
         captureMode: opts.settings.captureMode,
         adBlock: opts.settings.adBlock,
         proxyMode: opts.settings.proxyMode,
+        rules: buildUserRules(opts.settings, opts.rules ?? []),
       },
       picked,
     ) as CoreResult

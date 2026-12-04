@@ -23,6 +23,50 @@ object CoreConfig {
 
     class Unsupported(message: String) : RuntimeException(message)
 
+    /** 用户自定义规则的类型与策略白名单，与桌面 `core.rs::render_user_rules` 同一口径。 */
+    private val USER_RULE_TYPES = setOf(
+        // 不含 GEOSITE：本项目刻意不带 geosite 数据文件，写了内核会加载失败
+        "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "IP-CIDR", "PROCESS-NAME", "MATCH",
+    )
+    private val USER_RULE_POLICIES = setOf("DIRECT", "WARP", "REJECT")
+
+    /**
+     * 把 `net.rules` 渲染成 rules 段的行。
+     *
+     * 前端 `engine/userRules.ts` 已经清洗过一遍，这里再审是因为这份字符串直接喂给内核：
+     * 一条含逗号的取值就能多拆出一段、让整行失效；一条含换行的取值能让整份 YAML
+     * 解析失败，内核起不来 —— 用户看到的现象是「点了连接没反应」。
+     *
+     * @return 非 MATCH 行 + 用户的 MATCH 行（没写则为 null，调用方回落到 MATCH,PROXY）
+     */
+    private fun userRules(net: JSONObject, proxyMode: String): Pair<String, String?> {
+        // 只有「自定义规则」模式才吃用户规则：另外两档由本渲染器按模式注入固定规则，
+        // 这时再插用户规则会和模式语义打架（切了全局却被旧规则截走）。
+        if (proxyMode != "custom") return "" to null
+        val arr = net.optJSONArray("rules") ?: return "" to null
+        val body = StringBuilder()
+        var match: String? = null
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val kind = o.optString("type").trim().uppercase()
+            val policy = o.optString("policy").trim().uppercase()
+            if (kind !in USER_RULE_TYPES || policy !in USER_RULE_POLICIES) continue
+            if (kind == "MATCH") {
+                // 多条 MATCH 只认第一条：后面的本来也命中不到
+                if (match == null) match = "  - MATCH,$policy\n"
+                continue
+            }
+            val value = o.optString("value").trim()
+            // 逗号会多拆出一段、换行会截断整份 YAML、`#` 后面全被当注释吃掉
+            if (value.isEmpty() || value.any { it == ',' || it == '#' || it == '\n' || it == '\r' }) continue
+            // IP-CIDR 不带 no-resolve 会先把域名解析成 IP 再匹配，等于给每条连接
+            // 多一次 DNS 查询；用户写 IP 段的本意基本都是「按目标地址分流」。
+            if (kind == "IP-CIDR") body.append("  - $kind,$value,$policy,no-resolve\n")
+            else body.append("  - $kind,$value,$policy\n")
+        }
+        return body.toString() to match
+    }
+
     /**
      * @param adProvider 广告拦截的 inline rule-provider 段（`AdBlock.provider(context)` 的产物）。
      *   由调用方注入而不是在这里读 assets：本对象是不带 Context 的纯渲染器，
@@ -73,7 +117,9 @@ object CoreConfig {
 
         // 国内直连：规则与 DNS 策略必须用同一个判断，否则会出现
         // 「站点直连了、解析还在境外」的半接线状态。
-        val cnDirect = net.optString("proxyMode", "custom") == "bypass-mainland"
+        val proxyMode = net.optString("proxyMode", "custom")
+        val cnDirect = proxyMode == "bypass-mainland"
+        val (userBody, userMatch) = userRules(net, proxyMode)
 
         val dns = renderDns(
             mode = net.optString("dnsMode", "preset"),
@@ -94,6 +140,10 @@ object CoreConfig {
             appendLine("log-level: warning")
             appendLine("ipv6: $ipv6")
             appendLine("external-controller: 127.0.0.1:$apiPort")
+            // 进程匹配：PROCESS-NAME 规则要靠它才能拿到连接的归属进程。默认 strict
+            // 只在系统代理路径上查 PID，TUN 进来的连接一律拿不到 —— 用户加的进程
+            // 规则会静默不命中，看起来就像规则没生效。与桌面端保持同一取值。
+            appendLine("find-process-mode: always")
             appendLine("secret: \"$apiSecret\"")
             appendLine()
             // 广告拦截：inline rule-provider 定义在 rules 之前；rules 里只留一条 RULE-SET。
@@ -118,6 +168,17 @@ object CoreConfig {
             appendLine("    proxies: ['$outbound']")
             appendLine()
             appendLine("rules:")
+            // 内网直连：与桌面 render_config 完全一致。TUN 会把 0.0.0.0/0 全接管，
+            // 这里不放行的话，路由器管理页、NAS、打印机、投屏全部会被 MATCH 吃掉
+            // 绕到境外出口 —— 表现为「连上 VPN 后局域网设备全失联」。
+            appendLine("  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve")
+            appendLine("  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve")
+            appendLine("  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve")
+            appendLine("  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve")
+            appendLine("  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve")
+            appendLine("  - DOMAIN-SUFFIX,local,DIRECT")
+            // 用户自定义规则：内网直连之后、广告之前（显式配置优先于内置默认行为）
+            if (userBody.isNotEmpty()) append(userBody)
             // 广告/追踪域名在 MATCH 之前判 REJECT：顺序不能反，否则会被 MATCH 全吃掉。
             // provider 已在上面定义，这里只引用一次，不再逐条铺 DOMAIN-SUFFIX。
             if (adProvider.isNotEmpty()) append(AdBlock.RULE_LINE)
@@ -131,7 +192,8 @@ object CoreConfig {
             if (cnDirect && dns.isNotEmpty()) {
                 for (ip in CN_DNS) appendLine("  - IP-CIDR,$ip/32,DIRECT,no-resolve")
             }
-            appendLine("  - MATCH,PROXY")
+            // 用户写了 MATCH 就用它兜底，否则用默认的「其余全走代理」
+            appendLine(userMatch ?: "  - MATCH,PROXY")
             appendLine()
             append(dns)
             appendLine()

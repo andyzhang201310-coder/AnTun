@@ -292,6 +292,7 @@ const zh: Record<string, string> = {
   domainProxy: '代理域名（每行一个）',
   builtin: '内置',
   noRules: '暂无自定义规则',
+  ruleApplyHint: '修改后重新连接生效',
 
   // 设置页
   settingsTitle: '设置',
@@ -837,6 +838,7 @@ const en: Record<string, string> = {
   domainProxy: 'Proxied domains (one per line)',
   builtin: 'Builtin',
   noRules: 'No custom rules',
+  ruleApplyHint: 'Reconnect to apply',
 
   settingsTitle: 'Settings',
   settingsSub: 'Changes apply on connect; preferences are saved locally',

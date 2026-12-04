@@ -1,6 +1,8 @@
 package com.antun.app
 
+import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -81,8 +83,63 @@ class CoreConfigTest {
     }
 
     @Test
-    fun `DNS 关闭时不输出 dns 段`() {
-        val yaml = CoreConfig.render(req(dnsMode = "off"), 42, "test-secret")
+    fun `用户自定义规则插在内网直连之后、广告与 MATCH 之前`() {
+        val r = req()
+        r.getJSONObject("net").put(
+            "rules",
+            JSONArray()
+                .put(JSONObject().put("type", "DOMAIN-SUFFIX").put("value", "example.com").put("policy", "REJECT"))
+                .put(JSONObject().put("type", "IP-CIDR").put("value", "1.2.3.0/24").put("policy", "DIRECT"))
+                // 取值含逗号 → 会多拆出一段，必须被丢弃
+                .put(JSONObject().put("type", "DOMAIN-SUFFIX").put("value", "bad,value").put("policy", "WARP"))
+                // 未知策略 → 丢弃
+                .put(JSONObject().put("type", "DOMAIN-SUFFIX").put("value", "bad2.com").put("policy", "PROXY")),
+        )
+        // 非空 provider 才会输出 RULE-SET 行，用来断言「用户规则在广告之前」
+        val yaml = CoreConfig.render(r, 42, "s", "rule-providers:\n  adblock:\n    type: inline\n")
+        val lan = yaml.indexOf("  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve")
+        val domain = yaml.indexOf("  - DOMAIN-SUFFIX,example.com,REJECT")
+        val ip = yaml.indexOf("  - IP-CIDR,1.2.3.0/24,DIRECT,no-resolve")
+        val ad = yaml.indexOf("  - RULE-SET,adblock,REJECT")
+        val match = yaml.indexOf("  - MATCH,PROXY")
+        assertTrue("缺少内网直连", lan >= 0)
+        assertTrue("缺少用户域名规则", domain >= 0)
+        assertTrue("IP-CIDR 必须补 no-resolve", ip >= 0)
+        assertTrue("用户规则不能抢在内网直连之前", lan < domain)
+        assertTrue("用户规则要在广告之前", domain < ad)
+        assertTrue("用户规则必须在 MATCH 之前", ip < match)
+        assertTrue("非法取值必须丢弃", !yaml.contains("bad,value") && !yaml.contains("bad2.com"))
+    }
+
+    @Test
+    fun `用户 MATCH 取代默认 MATCH 且只保留一条`() {
+        val r = req()
+        r.getJSONObject("net").put(
+            "rules",
+            JSONArray().put(JSONObject().put("type", "MATCH").put("value", "").put("policy", "DIRECT")),
+        )
+        val yaml = CoreConfig.render(r, 42, "s")
+        assertTrue("用户的 MATCH 应生效", yaml.contains("  - MATCH,DIRECT"))
+        assertTrue("默认 MATCH 应让位", !yaml.contains("  - MATCH,PROXY"))
+        assertEquals("MATCH 只能有一条", 1, Regex("\n  - MATCH,").findAll(yaml).count())
+    }
+
+    @Test
+    fun `非自定义模式下用户规则不参与渲染`() {
+        for (mode in listOf("global", "bypass-mainland")) {
+            val r = req()
+            r.getJSONObject("net").put("proxyMode", mode)
+            r.getJSONObject("net").put(
+                "rules",
+                JSONArray().put(JSONObject().put("type", "DOMAIN-SUFFIX").put("value", "example.com").put("policy", "REJECT")),
+            )
+            val yaml = CoreConfig.render(r, 42, "s")
+            assertTrue("$mode 模式不该插入用户规则", !yaml.contains("example.com"))
+        }
+    }
+
+    @Test
+    fun `DNS 关闭时不输出 dns 段`() {        val yaml = CoreConfig.render(req(dnsMode = "off"), 42, "test-secret")
         assertTrue("dns 段不该出现", !yaml.contains("dns:\n"))
     }
 

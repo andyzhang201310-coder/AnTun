@@ -183,6 +183,7 @@ async function engineConnect(optsOverride?: Partial<ConnectOptions>): Promise<bo
         captureMode: s.settings.captureMode,
         psiphon: !ON_ANDROID && s.settings.psiphon && s.settings.connMode === 'warp',
         settings: { ...s.settings, timeoutSec },
+        rules: s.rules,
         ...optsOverride,
       }
       try {

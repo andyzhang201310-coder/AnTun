@@ -43,6 +43,11 @@ export function normalizeShareLink(link: string): Record<string, unknown> | null
   }
 }
 
+/**
+ * ⚠️ 仅供参考，不参与运行：桌面端配置由 `src-tauri/src/core.rs::render_config` 生成，
+ * 安卓端由 `android/.../CoreConfig.kt::render` 生成，两份原生渲染器才是真正的出口。
+ * 这个函数没有任何调用点 —— 改它不会影响任何连接行为（改之前先确认你改的是哪一份）。
+ */
 export function renderConfig(settings: Settings, rules: Rule[], endpoint: Endpoint | null): string {
   const { mixedPort, apiPort, allowLan, ipFamily, captureMode, dnsMode, dnsCustom, proxyMode } = settings
   const dnsList = dnsMode === 'custom' && dnsCustom.trim()

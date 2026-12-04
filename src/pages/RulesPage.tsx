@@ -5,7 +5,9 @@ import { tr } from '../i18n'
 import { Card, Segment, Toggle } from '../components/ui'
 import type { Rule } from '../types'
 
-const TYPES: Rule['type'][] = ['DOMAIN-SUFFIX', 'DOMAIN-KEYWORD', 'IP-CIDR', 'PROCESS-NAME', 'GEOSITE', 'MATCH']
+// GEOSITE 不在列表里：本项目刻意不带 geosite 数据文件（避免首次启动下载失败），
+// 用户写了这条规则内核会因缺数据加载失败，整份配置起不来。国内直连走「分流模式」。
+const TYPES: Rule['type'][] = ['DOMAIN-SUFFIX', 'DOMAIN-KEYWORD', 'IP-CIDR', 'PROCESS-NAME', 'MATCH']
 const POLICIES: Rule['policy'][] = ['DIRECT', 'WARP', 'REJECT']
 
 export function RulesPage() {
@@ -117,14 +119,18 @@ export function RulesPage() {
             </div>
           </Card>
 
-          <Card title={t('ruleList')} sub={`${rules.length} rules`}>
+          {/* 规则在建连时生成进内核配置，改完要重连才生效 —— 不提示的话
+              用户会以为开关拨了没反应 */}
+          <Card title={t('ruleList')} sub={`${custom.length} · ${t('ruleApplyHint')}`}>
             {/* rule-scroll：手机上整行不折行，宽度超出时在列表下方出现横向滚动条，
                 宁可左右划也不要「内置」被挤到第二行 */}
             <div className="rule-scroll">
               <div className="stack" style={{ gap: 0 }}>
                 {rules.map((r) => (
                   <div key={r.id} className="field-row rule-row" style={{ opacity: r.enabled ? 1 : .5 }}>
-                    <Toggle checked={r.enabled} onChange={() => store.toggleRule(r.id)} disabled={r.builtin && r.type === 'MATCH'} />
+                    {/* 内置规则的实际行为写死在两端 render_config 里（内网直连、MATCH），
+                        这里的开关关不掉它们 —— 允许拨动只会让用户以为生效了 */}
+                    <Toggle checked={r.enabled} onChange={() => store.toggleRule(r.id)} disabled={r.builtin} />
                     <div className="field-label">
                       {/* 类型徽标 + 值 + 「内置」：三者必须同一行，绝不换行 */}
                       <div className="t mono rule-title" title={r.value || undefined}>
