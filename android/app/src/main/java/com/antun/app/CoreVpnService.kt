@@ -118,14 +118,10 @@ class CoreVpnService : VpnService() {
             ""
         }
 
-        // 国内分流规则集：落盘一次，预检与正式连接共用同一份文件。
-        // 必须落在 filesDir 之内 —— 内核 home 就是 filesDir，mihomo 只允许 file
-        // provider 读 home 内的文件（SAFE_PATHS），放到外面会直接拒绝加载。
-        val rulesDir = materializeRules()
-
         // 先把配置渲染一遍（fd 用占位值）：配置有问题应当在建 TUN 之前就失败，
-        // 避免白弹一次授权、白建一条隧道。
-        CoreConfig.render(req, 1, "preflight", adProvider, rulesDir = rulesDir)
+        // 避免白弹一次授权、白建一条隧道。这里跑完整渲染（含用户规则），
+        // 只是不加载 file 规则集（未落盘）；真正起内核的预检才用最小配置。
+        CoreConfig.render(req, 1, "preflight", adProvider)
 
         // 端点探测会临时占用同一个内核（换成 N 条 WireGuard 出站的配置）。
         // 用户扫着端点又点连接时，必须先把它收掉，否则两套配置互相顶、连接会莫名失败。
@@ -151,7 +147,12 @@ class CoreVpnService : VpnService() {
         // 全进黑洞（电视上连 adb 都会断，要等一两分钟网络才回来）。而 TUN 的 fd
         // 只能在建立时交给内核，没法「先建后补」——所以先在无 TUN 形态下把节点
         // 跑通，不通就当场失败，系统网络一点不受影响。
-        preflightEgress(req, apiPort, apiSecret, adProvider, rulesDir)
+        preflightEgress(req, apiPort, apiSecret, adProvider)
+
+        // 国内分流规则集：预检通过后才落盘（节点不通时连这 1.5 MB 都不用写）。
+        // 必须落在 filesDir 之内 —— 内核 home 就是 filesDir，mihomo 只允许 file
+        // provider 读 home 内的文件（SAFE_PATHS），放到外面会直接拒绝加载。
+        val rulesDir = materializeRules()
 
         val builder = Builder()
             .setSession("AnTun")
@@ -312,7 +313,6 @@ class CoreVpnService : VpnService() {
         apiPort: Int,
         apiSecret: String,
         adProvider: String,
-        rulesDir: String?,
     ) {
         val mixedPort = req.optInt("port", 7890)
         val cfg = File(filesDir, "antun/preflight.yaml").apply { parentFile?.mkdirs() }
@@ -322,8 +322,11 @@ class CoreVpnService : VpnService() {
             runCatching { NativeCore.stop() }
             waitPortFree(apiPort, 1500)
             waitPortFree(mixedPort, 1500)
-            // tunFd = -1 → 渲染成不含 tun 段的配置，只留 mixed-port / 控制口 / 规则
-            cfg.writeText(CoreConfig.render(req, -1, apiSecret, adProvider, rulesDir = rulesDir))
+            // tunFd = -1 → 最小预检配置：只留 mixed-port / 控制口 / WARP 出站 / MATCH,PROXY。
+            // 不加载 rule-providers（11 万域名 + 5.4k IP + 4.5k 代理 + 广告），
+            // 内核启动从秒级降到百毫秒级；出口判据不受影响，因为 MATCH,PROXY
+            // 保证探测流量必定走节点。
+            cfg.writeText(CoreConfig.render(req, -1, apiSecret, adProvider))
             if (NativeCore.start(cfg.absolutePath) != 0) {
                 throw IllegalStateException("预检内核启动失败：${NativeCore.lastError()}")
             }

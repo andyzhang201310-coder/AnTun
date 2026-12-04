@@ -173,16 +173,22 @@ object CoreConfig {
         val cnDirect = proxyMode == "bypass-mainland"
         val (userBody, userMatch) = userRules(net, proxyMode)
 
+        // tunFd < 0 = 连接前的出口预检（只起 mixed-port、不建 TUN）。
+        // 预检只回答一个问题：「这个节点能不能出网」。它不需要任何分流判据 ——
+        // 广告 / 国内 11 万域名 / 5.4k IP / 4.5k 代理 / 用户规则 / 内网 DNS 策略
+        // 全都不参与判断，却要让内核每次都把 1.5 MB 规则集解析一遍。
+        // 1.9.32 加预检后连接从 3–4s 涨到 10–20s，主要就在这里。
+        val preflight = tunFd < 0
         val lanDns = net.optString("lanDns")
         val dns = renderDns(
             mode = net.optString("dnsMode", "preset"),
             custom = net.optString("dnsCustom"),
             guard = net.optBoolean("dnsGuard", true),
             ipv6 = ipv6,
-            cnDomains = if (cnDirect) cnDomains else emptyList(),
-            cnRuleSet = cnDirect && rulesDir != null,
-            lanDns = lanDns,
-            lanSuffix = net.optString("lanDnsSuffix"),
+            cnDomains = if (cnDirect && !preflight) cnDomains else emptyList(),
+            cnRuleSet = cnDirect && rulesDir != null && !preflight,
+            lanDns = if (preflight) "" else lanDns,
+            lanSuffix = if (preflight) "" else net.optString("lanDnsSuffix"),
         )
 
         return buildString {
@@ -208,7 +214,7 @@ object CoreConfig {
             // 点连接报「预检内核启动失败」，配置根本没被加载。
             // 两组都必须在 rules 之前；lan 恒启用 —— TUN 会把 0.0.0.0/0 全接管，
             // 不放行的话路由器管理页、NAS、投屏全被 MATCH 带走。
-            if (adProvider.isNotEmpty() || rulesDir != null) {
+            if (!preflight && (adProvider.isNotEmpty() || rulesDir != null)) {
                 appendLine("rule-providers:")
                 append(adProvider)
                 if (rulesDir != null) {
@@ -255,7 +261,10 @@ object CoreConfig {
             // 内网直连：与桌面 render_config 完全一致。TUN 会把 0.0.0.0/0 全接管，
             // 这里不放行的话，路由器管理页、NAS、打印机、投屏全部会被 MATCH 吃掉
             // 绕到境外出口 —— 表现为「连上 VPN 后局域网设备全失联」。
-            if (rulesDir != null) {
+            // 预检不建 TUN、没有 dns-hijack，纯 mixed-port 转发，不需要局域网判据。
+            if (preflight) {
+                // 下面整段规则都跳过，只留 MATCH,PROXY
+            } else if (rulesDir != null) {
                 appendLine("  - RULE-SET,lan,DIRECT")
             } else {
                 // 规则集不可用时的回落：硬编码同一批内网段
@@ -269,14 +278,14 @@ object CoreConfig {
                 appendLine("  - DOMAIN-SUFFIX,local,DIRECT")
             }
             // 用户自定义规则：内网直连之后、广告之前（显式配置优先于内置默认行为）
-            if (userBody.isNotEmpty()) append(userBody)
+            if (!preflight && userBody.isNotEmpty()) append(userBody)
             // 广告/追踪域名在 MATCH 之前判 REJECT：顺序不能反，否则会被 MATCH 全吃掉。
             // provider 已在上面定义，这里只引用一次，不再逐条铺 DOMAIN-SUFFIX。
-            if (adProvider.isNotEmpty()) append(AdBlock.RULE_LINE)
+            if (!preflight && adProvider.isNotEmpty()) append(AdBlock.RULE_LINE)
             // 国内直连：强制代理层在前，IP 段其次、域名最后（与 Karing 一致）。
             // proxy 必须排在 cn-ip 之前 —— IP 判据允许解析，被墙域名解析到国内 CDN
             // 的 IP 段就会被抢先判成直连，表现为打不开且不报错。
-            if (cnDirect) {
+            if (cnDirect && !preflight) {
                 when {
                     rulesDir != null -> {
                         appendLine("  - RULE-SET,proxy,PROXY")
@@ -289,7 +298,7 @@ object CoreConfig {
             // 解析器的流量必须直连：respect-rules 下若不放行，查询会命中 MATCH
             // 绕进隧道 —— 内网 DNS 在隧道另一头根本不存在，等于解析直接超时。
             // 国内解析器同理：换了 DNS 却仍在境外解析，还多一跳。
-            if (dns.isNotEmpty()) {
+            if (!preflight && dns.isNotEmpty()) {
                 lanDnsAddr(lanDns)?.let { ip ->
                     appendLine("  - IP-CIDR,$ip/${if (ip.contains(':')) 128 else 32},DIRECT,no-resolve")
                 }
@@ -298,7 +307,10 @@ object CoreConfig {
                 }
             }
             // 用户写了 MATCH 就用它兜底，否则用默认的「其余全走代理」
-            appendLine(userMatch ?: "  - MATCH,PROXY")
+            // 用户写了 MATCH 就用它兜底，否则用默认的「其余全走代理」。
+            // 预检必须走 PROXY —— 预检的目的就是验证节点出网，用户自定义兜底
+            // （比如 MATCH,DIRECT）会让探测绕过节点，把「节点不通」误判成成功。
+            appendLine(if (preflight) "  - MATCH,PROXY" else (userMatch ?: "  - MATCH,PROXY"))
             appendLine()
             append(dns)
             appendLine()

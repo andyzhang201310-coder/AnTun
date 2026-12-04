@@ -352,4 +352,47 @@ class CoreConfigTest {
         assertTrue("缺国内策略", cn > lan)
         assertTrue(yaml.contains("  - IP-CIDR,223.5.5.5/32,DIRECT,no-resolve"))
     }
+
+    @Test
+    fun `预检配置最小且不加载规则集`() {
+        // tunFd=-1 = 出口预检：只验节点能不能出网，不该把 1.5 MB 规则集解析一遍。
+        val yaml = CoreConfig.render(
+            req(proxyMode = "bypass-mainland", lanDns = "192.168.1.1", lanSuffix = "lan"),
+            -1,
+            "s",
+            adProvider = "  - name: ad\n    type: inline\n    payload: []\n",
+            cnDomains = listOf("baidu.com"),
+            rulesDir = "/data/rules",
+        )
+        assertTrue("预检不该有 rule-providers", !yaml.contains("rule-providers:"))
+        assertTrue("预检不该有 RULE-SET", !yaml.contains("RULE-SET,"))
+        assertTrue("预检不该有国内 DNS 策略", !yaml.contains("nameserver-policy:"))
+        assertTrue("预检不该有广告规则", !yaml.contains("name: ad"))
+        assertTrue("预检不该有内网策略", !yaml.contains("192.168.1.1"))
+        assertTrue("预检不该有 tun 段", !yaml.contains("tun:"))
+        assertTrue("预检必须走节点", yaml.contains("  - MATCH,PROXY"))
+        assertTrue("预检必须有 WARP 出站", yaml.contains("name: \"WARP\""))
+        // 控制口与 mixed-port 仍然要在，供 awaitController / traceViaProxy 使用
+        assertTrue(yaml.contains("mixed-port: 7890"))
+        assertTrue(yaml.contains("external-controller: 127.0.0.1:9090"))
+        write("preflight-min.yaml", yaml)
+    }
+
+    @Test
+    fun `正式连接仍加载规则集`() {
+        val yaml = CoreConfig.render(
+            req(proxyMode = "bypass-mainland"),
+            42,
+            "s",
+            rulesDir = "/data/rules",
+        )
+        assertTrue("正式连接必须有 rule-providers", yaml.contains("rule-providers:"))
+        assertTrue("正式连接必须有国内规则", yaml.contains("RULE-SET,cn-domain,DIRECT"))
+        assertTrue("正式连接必须有 tun 段", yaml.contains("tun:"))
+    }
+
+    private fun write(name: String, text: String) {
+        File("build/antun-test-config").mkdirs()
+        File("build/antun-test-config/$name").writeText(text)
+    }
 }
