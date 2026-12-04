@@ -361,3 +361,55 @@ path is not subpath of home directory or SAFE_PATHS: C:/.../rules/cn-ip.yaml
 - `nameserver-policy` 引用规则集的解析路径未在真机验证（本机 DNS 不通）。
 - 加载 11 万条 provider 的耗时未精确测量（启动到 `ruleCount` 就绪约数百毫秒，异步加载，
   不影响端口监听）。
+
+## 13. P2 结论（2026-12-04，1.9.38）
+
+### 13.1 mrs 压缩：不做
+
+`mihomo convert-ruleset` 其实可用（虽然没列在 `--help` 里），但实测发现一个会静默出事的
+语义差异：**mrs 里的裸域名是 exact 匹配，不是后缀匹配**。
+
+```
+baidu.com:443        match RuleSet(cn-domain) using DIRECT   ← 命中
+www.baidu.com:443    match Match using DIRECT                ← 子域漏了
+```
+
+补 `+.` 前缀后语义才正确，但体积和内存都不划算：
+
+| 方案 | mrs 文件 | 规则集内存增量 |
+|---|---|---|
+| 现状 yaml（`+.` 后缀） | —（zip 内 465 KB） | +6.9 MB |
+| mrs 裸域名 | 387,587 | +3.4 MB（但子域全漏，不可用） |
+| mrs + `+.` 前缀 | 530,860 | +5.8 MB |
+
+语义正确的版本比 yaml 还大 65 KB，只省 1.1 MB 内存，且是内核私有二进制格式（内核升级改
+格式就会全线连不上）。**结论：保持 yaml。**
+
+### 13.2 强制代理层：已补（才是 P2 真正缺的东西）
+
+对照 Karing / ACL4SSR 的分层：拦截（BanAD）、本地（LAN）、直连（ChinaDomain + ChinaIp）
+都有，独缺**强制代理**（ProxyGFWlist）。
+
+缺失导致的真实故障：`cn-ip` 不带 `no-resolve`，允许对域名做一次真实解析；被墙域名只要解析
+落在国内 CDN 的 IP 段上，就会被 IP 判据抢先判成直连 —— 打不开、不报错、日志里只看到
+「直连失败」。
+
+顺序改为：
+
+```
+内网 → 用户规则 → 广告拦截 → 强制代理 → 国内 IP → 国内域名 → 兜底
+```
+
+清单为 `assets/cn-proxy-domains.txt`（Loyalsoldier gfw.txt，4,487 条），只在
+`bypass-mainland` 注入。
+
+**两个清单的重叠项刻意不剔除**（36 条完全重叠、26 条父域重叠）。这些恰恰是「被墙但被
+direct 清单误收」的域名，靠 proxy 层排在前覆盖直连误判，比剔掉更正确。
+
+**一处清单缺口已补**：gfw.txt 只列了 `recaptcha.net` 的 4 个子域，根域被 direct 清单收着，
+`www.recaptcha.net` 照样走直连。在 `sync-cn-rules.cjs` 的 `EXTRA_PROXY` 里按父域补齐
+`recaptcha.net` / `play-analytics.com` / `jiepang.com`（逐个注明理由）。
+
+实测（MuMu / Android 12）：五份规则集全部加载（proxy 4,487）；`www.bloomberg.cn`
+（本会被 `+.cn` 判直连）→ `RuleSet proxy → 代理`；`www.baidu.com` → `cn-domain → 直连`；
+国内 IP 未误伤。包体 +24 KB。
