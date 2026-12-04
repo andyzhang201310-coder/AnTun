@@ -225,8 +225,11 @@ export function HomePage() {
       .slice(0, 5)
   }, [coloLog])
   const ago = (ts: number) => {
-    const m = Math.floor((Date.now() - ts) / 60000)
-    return m < 1 ? t('justNow') : t('minutesAgo', { n: m })
+    const min = Math.floor((Date.now() - ts) / 60000)
+    // 超过一小时换成「x 小时 y 分钟」：测完不重启会一直累加，
+    // 2559 分钟这种读不出量级，得让人一眼看出是一天多前
+    if (min >= 60) return t('hoursAgo', { h: Math.floor(min / 60), m: min % 60 })
+    return min < 1 ? t('justNow') : t('minutesAgo', { n: min })
   }
 
   /** 写入节点选择：WARP 端点会同时退出订阅模式，订阅节点则切到订阅模式 */
