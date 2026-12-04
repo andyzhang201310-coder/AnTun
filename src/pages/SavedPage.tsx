@@ -68,8 +68,8 @@ export function SavedPage() {
       return dir * (x - y)
     })
   }, [savedNodes, query, sortKey])
-  // 电视端首屏只渲染前十几行，其余逐帧补齐（见 lib/useRowWindow）
-  const rowWindow = useRowWindow(list.length)
+  // 电视端首屏只渲染前十几行，往下按遥控器时再一段段接（见 lib/useRowWindow）
+  const { limit: rowWindow, grow } = useRowWindow(list.length)
 
   /** 订阅里还没收藏的节点，用于「从订阅导入」 */
   const importable = useMemo(() => {
@@ -285,11 +285,12 @@ export function SavedPage() {
                   <span />
                 </div>
                 <div className="saved-body">
-                  {list.slice(0, rowWindow).map((n) => {
+                  {list.slice(0, rowWindow).map((n, i) => {
                     const on = sel.includes(n.id)
                     const busy = testing
                     return (
-                      <div key={n.id} className={`saved-row ${on ? 'selected' : ''}`}>
+                      <div key={n.id} className={`saved-row ${on ? 'selected' : ''}`}
+                        data-row={i} onFocus={() => grow(i)}>
                         <button className={`saved-check ${on ? 'on' : ''}`} onClick={() => toggle(n.id)}>
                           {on && <Check size={10} />}
                         </button>

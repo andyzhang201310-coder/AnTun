@@ -41,12 +41,17 @@ const RAW_PROXY: &str = include_str!(concat!(
 /// 做成规则集而不是硬编码：规则页的开关此前对这几条完全无效（改了也没用），
 /// 因为它们是写死在渲染函数里的。`behavior: classical` 允许 IP 段与域名混排，
 /// 一条 `RULE-SET,lan,DIRECT` 就能带走全部。
-pub const LAN_RULES: [&str; 6] = [
+pub const LAN_RULES: [&str; 7] = [
     "IP-CIDR,10.0.0.0/8,no-resolve",
     "IP-CIDR,172.16.0.0/12,no-resolve",
     "IP-CIDR,192.168.0.0/16,no-resolve",
     "IP-CIDR,100.64.0.0/10,no-resolve",
     "IP-CIDR,127.0.0.0/8,no-resolve",
+    // 组播：TUN 的 0.0.0.0/0 把组播也接走了，而投屏/设备发现走的就是组播
+    // （SSDP 239.255.255.250:1900、mDNS 224.0.0.251:5353），不排除就会落到
+    // MATCH 走代理 —— 表现为「能看到局域网里的设备但投放失败」。
+    // /4 已覆盖 224.0.0.0 – 239.255.255.255，不必再单列 239.0.0.0/8。
+    "IP-CIDR,224.0.0.0/4,no-resolve",
     "DOMAIN-SUFFIX,local",
 ];
 
@@ -274,7 +279,14 @@ mod tests {
 
         let lan = std::fs::read_to_string(dir.join("lan.yaml")).unwrap();
         assert!(lan.contains("  - 'IP-CIDR,10.0.0.0/8,no-resolve'\n"));
+        // 组播必须留在内网层：投屏的设备发现（SSDP/mDNS）走组播，漏了就会
+        // 落到 MATCH 走代理，表现为「能在局域网里看到设备但投放失败」。
+        assert!(
+            lan.contains("  - 'IP-CIDR,224.0.0.0/4,no-resolve'\n"),
+            "内网层缺组播段，投屏设备发现会被 MATCH 带走"
+        );
         assert!(lan.contains("  - 'DOMAIN-SUFFIX,local'\n"));
+        assert_eq!(lan.lines().count(), LAN_RULES.len() + 1);
 
         let prox = std::fs::read_to_string(dir.join("proxy.yaml")).unwrap();
         assert!(prox.starts_with("payload:\n"));

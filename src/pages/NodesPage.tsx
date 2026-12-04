@@ -25,8 +25,8 @@ export function NodesPage() {
     const matchP = protoFilter === 'all' || e.protocol === protoFilter
     return matchQ && matchP
   })
-  // 电视端首屏只渲染前十几行，其余逐帧补齐（见 lib/useRowWindow）
-  const rowWindow = useRowWindow(list.length)
+  // 电视端首屏只渲染前十几行，往下按遥控器时再一段段接（见 lib/useRowWindow）
+  const { limit: rowWindow, grow } = useRowWindow(list.length)
 
   return (
     <div className="page-wrap fade-in stack">
@@ -58,8 +58,9 @@ export function NodesPage() {
           <span>{t('nodeHost')}</span><span>{t('nodeProto')}</span>
           <span className="hide-sm">{t('endpointState')}</span><span>{t('nodePing')}</span><span>{t('nodeAction')}</span>
         </div>
-        {list.length ? list.slice(0, rowWindow).map((e) => (
+        {list.length ? list.slice(0, rowWindow).map((e, i) => (
           <div key={e.id} className={`node-row ${pinnedId === e.id ? 'selected' : ''}`}
+            data-row={i} onFocus={() => grow(i)}
             onClick={() => store.pinEndpoint(pinnedId === e.id ? null : e.id)} tabIndex={0}
             onKeyDown={(ev) => { if (ev.key === 'Enter') store.pinEndpoint(pinnedId === e.id ? null : e.id) }}>
             <span className="cell mono strong">{e.host}:{e.port}</span>

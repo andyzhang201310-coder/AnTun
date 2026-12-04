@@ -201,8 +201,8 @@ export function ModesPage() {
     }
     return [...subNodes].sort((a, b) => weight(a) - weight(b))
   }, [subNodes, nodeStats, sortKey])
-  // 电视端首屏只渲染前十几行，其余逐帧补齐（见 lib/useRowWindow）
-  const rowWindow = useRowWindow(nodeList.length)
+  // 电视端首屏只渲染前十几行，往下按遥控器时再一段段接（见 lib/useRowWindow）
+  const { limit: rowWindow, grow } = useRowWindow(nodeList.length)
 
   // 协议缩写：完整名（wireguard）在窄列里会被截断
   const shortType = (t2: string) => {
@@ -397,7 +397,7 @@ export function ModesPage() {
                   <span>{t('nodeSpeed')}</span>
                   <span style={{ textAlign: 'right' }}>{t('nodeAction')}</span>
                 </div>
-                {nodeList.length ? nodeList.slice(0, rowWindow).map((node) => {
+                {nodeList.length ? nodeList.slice(0, rowWindow).map((node, i) => {
                   const selected = s.frontNodeId === node.id
                   const st = nodeStats[node.id]
                   const delay = st?.delay ?? -1
@@ -408,6 +408,7 @@ export function ModesPage() {
                   const isSaved = savedByConfig.has(node.config)
                   return (
                     <div key={node.id} className={`node-row t ${selected ? 'selected' : ''}`}
+                      data-row={i} onFocus={() => grow(i)}
                       onClick={() => { store.setSetting('frontNodeId', node.id); store.setSetting('connMode', 'subscription') }} tabIndex={0}
                       onKeyDown={(e) => { if (e.key === 'Enter') { store.setSetting('frontNodeId', node.id); store.setSetting('connMode', 'subscription') } }}>
                       <span className="cell mono strong with-flag" title={node.name}>

@@ -1286,6 +1286,7 @@ fn render_config(
                    - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve\n  \
                    - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve\n  \
                    - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve\n  \
+                   - IP-CIDR,224.0.0.0/4,DIRECT,no-resolve\n  \
                    - DOMAIN-SUFFIX,local,DIRECT\n",
             ),
             String::new(),

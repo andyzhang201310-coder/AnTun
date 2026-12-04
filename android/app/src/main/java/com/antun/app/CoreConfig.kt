@@ -215,6 +215,8 @@ object CoreConfig {
                 appendLine("  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve")
                 appendLine("  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve")
                 appendLine("  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve")
+                // 组播（投屏设备发现）同样不能漏，/4 覆盖到 239.255.255.255
+                appendLine("  - IP-CIDR,224.0.0.0/4,DIRECT,no-resolve")
                 appendLine("  - DOMAIN-SUFFIX,local,DIRECT")
             }
             // 用户自定义规则：内网直连之后、广告之前（显式配置优先于内置默认行为）
