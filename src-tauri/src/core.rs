@@ -921,9 +921,59 @@ fn masque_proxy(name: &str, cred: &WarpCredential, mtu: u16, network_h2: bool, d
     s
 }
 
+/// 内网域名后缀的默认集合（用户填了「内网域名后缀」就整份替换）。
+///
+/// 为什么需要这些：`nameserver` 里只有 1.1.1.1 / 8.8.8.8，公网解析器对
+/// `nas.lan`、`router.home` 这类名字只会回 NXDOMAIN —— 内网设备在浏览器里
+/// 一律打不开，而 IP 直连又是通的，看起来像「DNS 坏了」。
+const LAN_DNS_SUFFIXES: [&str; 7] =
+    ["lan", "local", "home", "home.arpa", "internal", "intranet", "localdomain"];
+
+/// 校验内网 DNS 地址：只接受裸 IP 字面量。
+///
+/// 这段字符串直接拼进 YAML，用户手滑贴进一个 DoH URL 或带引号的地址就能让整份
+/// 配置解析失败（内核起不来 = 连不上），因此非 IP 一律丢弃而不是原样透传。
+fn lan_dns_addr(raw: &str) -> Option<std::net::IpAddr> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return None;
+    }
+    t.parse::<std::net::IpAddr>().ok()
+}
+
+/// 清洗内网域名后缀：容忍用户写 `*.lan`、`+.lan`、`.lan`、大写与多余分隔符。
+///
+/// 返回空表示「没填」，调用方回落到 `LAN_DNS_SUFFIXES`；非法字符整条丢弃，
+/// 理由同上 —— 这里只允许出现在域名里的字符。
+fn lan_suffixes(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in raw.split(|c| c == ',' || c == ';' || c == ' ' || c == '\n' || c == '\r') {
+        let s = part
+            .trim()
+            .trim_start_matches("*.")
+            .trim_start_matches("+.")
+            .trim_matches('.')
+            .to_ascii_lowercase();
+        if s.is_empty() || s.len() > 64 {
+            continue;
+        }
+        if !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') {
+            continue;
+        }
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
 /// 构建 DNS 段。
 /// preset 使用 IP 形式的 DoH（无需本地引导解析），配合 respect-rules 让解析走隧道；
 /// guard 开启 fake-ip，浏览器只把域名交给核心，避免系统 DNS 明文外泄。
+///
+/// `lan_dns` 非空时，内网域名后缀改由它解析（见 `LAN_DNS_SUFFIXES`）。注意
+/// `nameserver-policy` 是 YAML 顶层键、只能出现一次，所以内网与国内两组策略
+/// 必须拼进同一个块 —— 各写一份会让内核直接拒绝启动。
 fn render_dns(
     dns_mode: &str,
     dns_custom: &str,
@@ -931,6 +981,8 @@ fn render_dns(
     ipv6: bool,
     cn_policy: bool,
     cn_rule_set: bool,
+    lan_dns: &str,
+    lan_dns_suffix: &str,
 ) -> String {
     if dns_mode == "off" {
         return String::new();
@@ -951,6 +1003,14 @@ fn render_dns(
         servers.push("https://1.1.1.1/dns-query".to_string());
     }
 
+    // 内网 DNS 只在用户显式填了地址时起作用：没填就完全不碰 DNS 策略，
+    // 免得给默认配置凭空加一层「猜后缀」的行为。
+    let lan_ip = lan_dns_addr(lan_dns);
+    let mut suffixes = if lan_ip.is_some() { lan_suffixes(lan_dns_suffix) } else { Vec::new() };
+    if lan_ip.is_some() && suffixes.is_empty() {
+        suffixes = LAN_DNS_SUFFIXES.iter().map(|s| s.to_string()).collect();
+    }
+
     let mut s = String::from("dns:\n  enable: true\n");
     s.push_str(&format!("  ipv6: {}\n", ipv6));
     s.push_str("  respect-rules: true\n");
@@ -960,6 +1020,11 @@ fn render_dns(
         s.push_str(
             "  enhanced-mode: fake-ip\n  fake-ip-range: 198.18.0.1/16\n  fake-ip-filter:\n    - '*.lan'\n    - '*.local'\n    - '+.msftconnecttest.com'\n    - '+.msftncsi.com'\n    - 'localhost.ptlogin2.qq.com'\n",
         );
+        // 内网域名不能拿假 IP：fake-ip 只保留域名映射，真正连出去要解析出内网地址
+        // 才能落在 lan 规则集上直连。`*.lan` 只覆盖一级，这里按后缀补 `+.x`。
+        for suf in &suffixes {
+            s.push_str(&format!("    - '+.{}'\n", suf));
+        }
     }
     s.push_str("  nameserver:\n");
     for d in servers {
@@ -969,23 +1034,38 @@ fn render_dns(
     // respect-rules 又会把它钉在隧道上，于是「直连的站」仍要绕代理做一次 DNS，
     // 拿到的还是境外 CDN 节点 —— 连接直连了但一点没快。
     // 用 nameserver-policy 按域名分流，policy 优先于 nameserver，境外域名不受影响。
+    //
+    // 内网域名同样走 policy（交给用户自己的 DNS）。两者共用一个 `nameserver-policy:`
+    // 头：YAML 顶层键写两次会让内核报 `mapping key already defined` 并拒绝启动，
+    // 1.9.36 的阻断级故障就是这么来的。
+    let mut policy = String::new();
+    if let Some(ip) = &lan_ip {
+        policy.push_str("    # 内网域名 → 内网解析器：公网 DoH 对 nas.lan 只会回 NXDOMAIN\n");
+        for suf in &suffixes {
+            policy.push_str(&format!("    \"+.{}\": [{}]\n", suf, ip));
+        }
+    }
     if cn_policy {
         if cn_rule_set {
             // 一份清单同时驱动路由与 DNS。11 万条域名逐条铺 policy 会让 dns 段涨到
             // 4 MB 以上，且每次启停都要重新解析；`rule-set:` 引用只需一行。
-            s.push_str(&format!(
-                "  nameserver-policy:\n    # 国内域名 → 国内解析器（引用 rule-providers 里的 cn-domain）\n    \"rule-set:cn-domain\": [{}, {}]\n",
+            policy.push_str(&format!(
+                "    # 国内域名 → 国内解析器（引用 rule-providers 里的 cn-domain）\n    \"rule-set:cn-domain\": [{}, {}]\n",
                 CN_DNS[0], CN_DNS[1]
             ));
         } else {
             // 回落路径：规则集不可用时逐条展开（仅测试与降级场景会走到）
-            s.push_str(&format!(
-                "  nameserver-policy:\n    # 国内域名 → 国内解析器（直连，见 rules 里的 CN_DNS 段）\n"
-            ));
+            policy.push_str(
+                "    # 国内域名 → 国内解析器（直连，见 rules 里的 CN_DNS 段）\n",
+            );
             for d in crate::cn_direct::domains() {
-                s.push_str(&format!("    \"+.{}\": [{}, {}]\n", d, CN_DNS[0], CN_DNS[1]));
+                policy.push_str(&format!("    \"+.{}\": [{}, {}]\n", d, CN_DNS[0], CN_DNS[1]));
             }
         }
+    }
+    if !policy.is_empty() {
+        s.push_str("  nameserver-policy:\n");
+        s.push_str(&policy);
     }
     s
 }
@@ -1071,6 +1151,9 @@ fn render_config(
     front_config: Option<&str>,
     dns_mode: &str,
     dns_custom: &str,
+    // 内网 DNS 地址（空 = 不接管内网域名解析）与内网域名后缀（空 = 内置默认）
+    lan_dns: &str,
+    lan_dns_suffix: &str,
     dns_guard: bool,
     ip_family: &str,
     sub_exit: &str,
@@ -1102,23 +1185,35 @@ fn render_config(
         ipv6,
         cn_direct,
         rules_dir.is_some(),
+        lan_dns,
+        lan_dns_suffix,
     );
-    let dns_rules = if !dns_block.is_empty() && cn_direct {
-        // 国内解析器的流量必须直连：respect-rules 下，223.5.5.5 不单独放行会命中
-        // MATCH → 查询本身绕进隧道，等于没换解析器（还多一跳）。
-        CN_DNS
-            .iter()
-            .map(|ip| format!("  - IP-CIDR,{}/32,DIRECT,no-resolve\n", ip))
-            .collect::<String>()
-    } else {
-        // 隧道侧的解析器（1.1.1.1 / 8.8.8.8）流量跟随隧道（与 1.7.1 一致）。
-        // 1.7.8 中途曾把 1.1.1.1 / 8.8.8.8 强制 DIRECT 以避免「DNS 自举死锁」，
-        // 但在 1.1.1.1 被封锁的网络里，DoH 直连必然超时：即使 WG 隧道已经建立，
-        // 也解析不了 www.cloudflare.com 去做 trace，最终被误判成「隧道未建立」。
-        // 2026-11-28 本机实测：1.1.1.1 / 8.8.8.8 的 UDP 与 DoH 均不可达，
-        // 而 1.7.1（解析器走隧道）可正常连接。握手走 IP 端点、不依赖 DNS，
-        // 隧道起来后 PROXY DNS 即可用，不存在真正的死锁。
+    // 隧道侧的解析器（1.1.1.1 / 8.8.8.8）流量仍跟随隧道（与 1.7.1 一致），
+    // 只有内网/国内解析器需要单独放直连。
+    // 1.7.8 中途曾把 1.1.1.1 / 8.8.8.8 强制 DIRECT 以避免「DNS 自举死锁」，
+    // 但在 1.1.1.1 被封锁的网络里，DoH 直连必然超时：即使 WG 隧道已经建立，
+    // 也解析不了 www.cloudflare.com 去做 trace，最终被误判成「隧道未建立」。
+    // 2026-11-28 本机实测：1.1.1.1 / 8.8.8.8 的 UDP 与 DoH 均不可达，
+    // 而 1.7.1（解析器走隧道）可正常连接。握手走 IP 端点、不依赖 DNS，
+    // 隧道起来后 PROXY DNS 即可用，不存在真正的死锁。
+    let dns_rules = if dns_block.is_empty() {
         String::new()
+    } else {
+        let mut r = String::new();
+        // 内网 DNS 必须直连：respect-rules 下它若命中 MATCH 就会绕进隧道，而隧道
+        // 另一头根本到不了内网 DNS —— 内网域名解析直接超时，比之前更糟。
+        if let Some(ip) = lan_dns_addr(lan_dns) {
+            let bits = if ip.is_ipv6() { 128 } else { 32 };
+            r.push_str(&format!("  - IP-CIDR,{}/{},DIRECT,no-resolve\n", ip, bits));
+        }
+        if cn_direct {
+            // 国内解析器的流量必须直连：respect-rules 下，223.5.5.5 不单独放行会命中
+            // MATCH → 查询本身绕进隧道，等于没换解析器（还多一跳）。
+            for ip in CN_DNS {
+                r.push_str(&format!("  - IP-CIDR,{}/32,DIRECT,no-resolve\n", ip));
+            }
+        }
+        r
     };
     // 订阅节点作为最终出口时，WARP 只作为前置（可选）
     let node_exit = front_config.is_some() && sub_exit == "node";
@@ -1814,6 +1909,10 @@ struct ConnectArgs {
     front_config: Option<String>,
     dns_mode: String,
     dns_custom: String,
+    /// 内网 DNS（如 192.168.1.1）：非空时内网域名后缀改由它解析
+    lan_dns: String,
+    /// 内网域名后缀（逗号分隔；空 = 用 LAN_DNS_SUFFIXES 默认集合）
+    lan_dns_suffix: String,
     dns_guard: bool,
     ip_family: String,
     sub_exit: String,
@@ -1855,6 +1954,8 @@ pub async fn core_connect(
     front_config: Option<String>,
     dns_mode: Option<String>,
     dns_custom: Option<String>,
+    lan_dns: Option<String>,
+    lan_dns_suffix: Option<String>,
     dns_guard: Option<bool>,
     ip_family: Option<String>,
     sub_exit: Option<String>,
@@ -1884,6 +1985,8 @@ pub async fn core_connect(
         front_config,
         dns_mode: dns_mode.unwrap_or_else(|| "preset".into()),
         dns_custom: dns_custom.unwrap_or_default(),
+        lan_dns: lan_dns.unwrap_or_default(),
+        lan_dns_suffix: lan_dns_suffix.unwrap_or_default(),
         dns_guard: dns_guard.unwrap_or(true),
         ip_family: ip_family.unwrap_or_else(|| "v4".into()),
         sub_exit: sub_exit.unwrap_or_else(|| "warp".into()),
@@ -2085,6 +2188,8 @@ fn attempt_connect(
         a.front_config.as_deref(),
         &a.dns_mode,
         &a.dns_custom,
+        &a.lan_dns,
+        &a.lan_dns_suffix,
         a.dns_guard,
         &a.ip_family,
         &a.sub_exit,
@@ -2659,6 +2764,8 @@ mod tests {
             Some(front),
             dns_mode,
             "",
+            "",
+            "",
             guard,
             "v4",
             sub_exit,
@@ -2691,6 +2798,8 @@ mod tests {
             None,
             "preset",
             "",
+            "",
+            "",
             true,
             "v4",
             "warp",
@@ -2708,6 +2817,89 @@ mod tests {
             let _ = std::fs::write(&p, &cfg);
         }
         cfg
+    }
+
+    /// 内网 DNS 场景：地址、后缀、代理模式、是否开 fake-ip
+    fn cfg_lan(lan_dns: &str, suffix: &str, proxy_mode: &str, guard: bool) -> String {
+        let cred = builtin_credential();
+        let cfg = render_config(
+            &cred,
+            "wg",
+            7890,
+            9090,
+            1280,
+            false,
+            None,
+            "preset",
+            "",
+            lan_dns,
+            suffix,
+            guard,
+            "v4",
+            "warp",
+            false,
+            None,
+            "proxy",
+            false,
+            proxy_mode,
+            &[],
+            Some("C:/antun/rules"),
+            "test-secret",
+        );
+        // 排障用：拿这份产物配真内核跑 `mihomo -t -f`，并可直接起 DNS 监听验证策略
+        if let Ok(p) = std::env::var("ANTUN_DUMP_LAN_CFG") {
+            let _ = std::fs::write(&p, &cfg);
+        }
+        cfg
+    }
+
+    #[test]
+    fn lan_dns_adds_policy_and_direct_rule() {
+        let cfg = cfg_lan("192.168.1.1", "", "custom", true);
+        assert!(cfg.contains("  nameserver-policy:\n"), "缺 nameserver-policy");
+        assert!(cfg.contains("    \"+.lan\": [192.168.1.1]\n"), "缺内网 DNS 策略");
+        assert!(cfg.contains("    \"+.home.arpa\": [192.168.1.1]\n"), "缺默认后缀");
+        // 内网 DNS 自身必须直连：respect-rules 下绕进隧道后根本到不了它
+        let direct = cfg.find("  - IP-CIDR,192.168.1.1/32,DIRECT,no-resolve\n").expect("内网 DNS 未直连");
+        // fake-ip 会把这些域名换成 198.18.x.x，内网设备就再也连不上
+        assert!(cfg.contains("    - '+.lan'\n"), "内网后缀没进 fake-ip-filter");
+        let lan_rule = cfg.find("RULE-SET,lan,DIRECT").expect("缺内网直连规则集");
+        assert!(direct < lan_rule, "DNS 直连规则要排在规则段最前面");
+    }
+
+    #[test]
+    fn lan_dns_suffix_override_and_sanitize() {
+        // 用户可能照着别的客户端写 *.corp / +.corp / 大写，甚至混进中文字符
+        let cfg = cfg_lan("10.0.0.1", "*.Corp,+.example.lan, bad_suffix;域名", "custom", true);
+        assert!(cfg.contains("    \"+.corp\": [10.0.0.1]\n"), "没去掉 *. 前缀或没转小写");
+        assert!(cfg.contains("    \"+.example.lan\": [10.0.0.1]\n"));
+        assert!(!cfg.contains("bad_suffix"), "下划线不是合法域名后缀");
+        // 只剩两条策略：非法后缀（含中文字符）一条都没进来
+        assert_eq!(cfg.matches(": [10.0.0.1]").count(), 2, "非法后缀混进了策略");
+        // 显式填了后缀就整份替换，不再叠加默认集合
+        assert!(!cfg.contains("\"+.home.arpa\""), "填了后缀不该再用默认集合");
+    }
+
+    #[test]
+    fn lan_dns_invalid_ip_is_ignored() {
+        // 贴进一个 DoH URL 会让整份配置语法出错，比「内网域名解析不了」严重得多
+        let cfg = cfg_lan("https://dns.example/dns-query", "lan", "custom", true);
+        assert!(!cfg.contains("nameserver-policy"), "非 IP 输入不该写进配置");
+        assert!(!cfg.contains("dns.example"), "非法地址不该被原样透传");
+        assert!(!cfg.contains("'+.lan'"), "没生效就不该改 fake-ip-filter");
+    }
+
+    #[test]
+    fn lan_and_cn_share_one_nameserver_policy_block() {
+        let cfg = cfg_lan("192.168.1.1", "lan", "bypass-mainland", true);
+        // 顶层键写两次 = 内核报 mapping key already defined 并拒绝启动（1.9.36 故障）
+        assert_eq!(cfg.matches("nameserver-policy:").count(), 1);
+        let pol = cfg.find("nameserver-policy:").unwrap();
+        let lan = cfg.find("\"+.lan\": [192.168.1.1]").expect("缺内网策略");
+        let cn = cfg.find("\"rule-set:cn-domain\"").expect("缺国内策略");
+        assert!(pol < lan && lan < cn, "两组策略必须在同一个块里");
+        assert!(cfg.contains("  - IP-CIDR,192.168.1.1/32,DIRECT,no-resolve\n"));
+        assert!(cfg.contains("  - IP-CIDR,223.5.5.5/32,DIRECT,no-resolve\n"));
     }
 
     #[test]

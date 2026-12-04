@@ -20,6 +20,9 @@ class CoreConfigTest {
         protocol: String = "wg",
         dnsMode: String = "preset",
         ipFamily: String = "v4",
+        lanDns: String = "",
+        lanSuffix: String = "",
+        proxyMode: String = "custom",
     ): JSONObject = JSONObject()
         .put("protocol", protocol)
         .put("port", 7890)
@@ -41,7 +44,10 @@ class CoreConfigTest {
             JSONObject()
                 .put("dnsMode", dnsMode)
                 .put("dnsGuard", true)
-                .put("ipFamily", ipFamily),
+                .put("ipFamily", ipFamily)
+                .put("proxyMode", proxyMode)
+                .put("lanDns", lanDns)
+                .put("lanDnsSuffix", lanSuffix),
         )
 
     @Test
@@ -295,5 +301,55 @@ class CoreConfigTest {
         assertTrue("应回落到硬编码内网段", yaml.contains("  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"))
         assertTrue("没有规则集就不该有 RULE-SET 引用", !yaml.contains("RULE-SET,cn-"))
         assertTrue("应仍有 MATCH 兜底", yaml.contains("  - MATCH,PROXY"))
+    }
+
+    @Test
+    fun `内网 DNS 生成策略与直连规则`() {
+        val yaml = CoreConfig.render(req(lanDns = "192.168.1.1"), 42, "s")
+        assertTrue("缺 nameserver-policy", yaml.contains("  nameserver-policy:"))
+        assertTrue("缺内网策略", yaml.contains("\"+.lan\": [192.168.1.1]"))
+        assertTrue("缺默认后缀 home.arpa", yaml.contains("\"+.home.arpa\": [192.168.1.1]"))
+        // fake-ip 会给内网域名发 198.18.x.x，设备再也连不上
+        assertTrue("内网后缀没进 fake-ip-filter", yaml.contains("    - '+.lan'"))
+        // respect-rules 下内网 DNS 绕进隧道就到不了，必须直连
+        assertTrue("内网 DNS 未直连", yaml.contains("  - IP-CIDR,192.168.1.1/32,DIRECT,no-resolve"))
+        File("build/antun-test-config-landns.yaml").apply { parentFile?.mkdirs() }.writeText(yaml)
+    }
+
+    @Test
+    fun `内网后缀可覆盖且清洗非法字符`() {
+        val yaml = CoreConfig.render(req(lanDns = "10.0.0.1", lanSuffix = "*.Corp,+.example.lan, bad_suffix"), 42, "s")
+        assertTrue("没去掉 *\\. 前缀或没转小写", yaml.contains("\"+.corp\": [10.0.0.1]"))
+        assertTrue(yaml.contains("\"+.example.lan\": [10.0.0.1]"))
+        assertTrue("下划线不是合法后缀", !yaml.contains("bad_suffix"))
+        // 显式填了后缀就整份替换，不再叠加默认集合
+        assertTrue("填了后缀不该再用默认集合", !yaml.contains("\"+.home.arpa\""))
+    }
+
+    @Test
+    fun `内网 DNS 非法地址被丢弃`() {
+        val yaml = CoreConfig.render(req(lanDns = "https://dns.example/dns-query", lanSuffix = "lan"), 42, "s")
+        assertTrue("非 IP 输入不该写进配置", !yaml.contains("nameserver-policy"))
+        assertTrue("非法地址不该被原样透传", !yaml.contains("dns.example"))
+        assertTrue("没生效就不该改 fake-ip-filter", !yaml.contains("'+.lan'"))
+    }
+
+    @Test
+    fun `内网与国内策略共用一个 nameserver-policy 块`() {
+        // rulesDir=null 走逐条展开的回落路径，policy 里才能直接看到国内那条
+        val yaml = CoreConfig.render(
+            req(lanDns = "192.168.1.1", lanSuffix = "lan", proxyMode = "bypass-mainland"),
+            42,
+            "s",
+            cnDomains = listOf("baidu.com"),
+        )
+        // 顶层键写两次 = 内核报 mapping key already defined 并拒绝启动（1.9.36 故障）
+        assertEquals("nameserver-policy 只能出现一次", 1, Regex("nameserver-policy:").findAll(yaml).count())
+        val pol = yaml.indexOf("nameserver-policy:")
+        val lan = yaml.indexOf("\"+.lan\": [192.168.1.1]")
+        val cn = yaml.indexOf("\"+.baidu.com\"")
+        assertTrue("缺内网策略", lan > pol)
+        assertTrue("缺国内策略", cn > lan)
+        assertTrue(yaml.contains("  - IP-CIDR,223.5.5.5/32,DIRECT,no-resolve"))
     }
 }

@@ -124,6 +124,10 @@ export interface Settings {
   endpointRank: 'ping' | 'loss' | 'colo'
   dnsMode: 'preset' | 'custom' | 'off'
   dnsCustom: string
+  /** 内网 DNS（如 192.168.1.1）：填了则内网域名后缀改由它解析，公网 DoH 对 nas.lan 只会回 NXDOMAIN */
+  lanDns: string
+  /** 内网域名后缀（逗号分隔，留空用内置默认集合） */
+  lanDnsSuffix: string
   /** DNS 防泄漏：fake-ip + DoH 经隧道解析，避免系统 DNS 明文外泄 */
   dnsLeak: boolean
   /** 订阅模式出口：warp = 节点前置、WARP 出口；node = 节点直接出站 */

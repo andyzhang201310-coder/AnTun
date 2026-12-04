@@ -28,6 +28,8 @@ const DEFAULT_SETTINGS: Settings = {
   endpointRank: 'ping',
   dnsMode: 'preset',
   dnsCustom: '',
+  lanDns: '',
+  lanDnsSuffix: '',
   dnsLeak: true,
   subExit: 'node',
   subViaWarp: false,

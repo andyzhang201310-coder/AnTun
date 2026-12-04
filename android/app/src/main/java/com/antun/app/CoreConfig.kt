@@ -21,6 +21,52 @@ object CoreConfig {
     /** 国内解析器：阿里 DNS + 腾讯 DNS，与桌面端 `CN_DNS` 完全一致。 */
     private val CN_DNS = listOf("223.5.5.5", "119.29.29.29")
 
+    /**
+     * 内网域名后缀的默认集合，与桌面端 `LAN_DNS_SUFFIXES` 完全一致。
+     *
+     * `nameserver` 里只有 1.1.1.1 / 8.8.8.8，公网解析器对 `nas.lan`、`router.home`
+     * 这类名字只会回 NXDOMAIN —— 内网设备在浏览器里一律打不开，而 IP 直连又是通的。
+     */
+    private val LAN_DNS_SUFFIXES = listOf(
+        "lan", "local", "home", "home.arpa", "internal", "intranet", "localdomain",
+    )
+
+    /**
+     * 校验内网 DNS 地址：只接受 IP 字面量。
+     *
+     * 这段字符串直接拼进 YAML，用户手滑贴进一个 DoH URL 就能让整份配置解析失败
+     * （内核起不来 = 连不上），所以非 IP 一律丢弃而不是原样透传。
+     * 先按字符集卡一遍再交给 getByName：纯 IP 字符的输入不会触发任何网络解析
+     * （Android 9 没有 InetAddresses.isNumericAddress，只能自己挡）。
+     */
+    private fun lanDnsAddr(raw: String): String? {
+        val t = raw.trim()
+        if (t.isEmpty()) return null
+        if (t.any { c -> !(c.isDigit() || c in 'a'..'f' || c in 'A'..'F' || c == ':' || c == '.') }) return null
+        if (!t.contains('.') && !t.contains(':')) return null
+        return try {
+            java.net.InetAddress.getByName(t)
+            t
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** 清洗内网域名后缀：容忍 `*.lan` / `+.lan` / `.lan` / 大写与多余分隔符。 */
+    private fun lanSuffixes(raw: String): List<String> {
+        val out = mutableListOf<String>()
+        for (part in raw.split(',', ';', ' ', '\n', '\r')) {
+            val s = part.trim()
+                .removePrefix("*.").removePrefix("+.")
+                .trim('.')
+                .lowercase()
+            if (s.isEmpty() || s.length > 64) continue
+            if (!s.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '.' }) continue
+            if (!out.contains(s)) out.add(s)
+        }
+        return out
+    }
+
     class Unsupported(message: String) : RuntimeException(message)
 
     /** 用户自定义规则的类型与策略白名单，与桌面 `core.rs::render_user_rules` 同一口径。 */
@@ -127,6 +173,7 @@ object CoreConfig {
         val cnDirect = proxyMode == "bypass-mainland"
         val (userBody, userMatch) = userRules(net, proxyMode)
 
+        val lanDns = net.optString("lanDns")
         val dns = renderDns(
             mode = net.optString("dnsMode", "preset"),
             custom = net.optString("dnsCustom"),
@@ -134,6 +181,8 @@ object CoreConfig {
             ipv6 = ipv6,
             cnDomains = if (cnDirect) cnDomains else emptyList(),
             cnRuleSet = cnDirect && rulesDir != null,
+            lanDns = lanDns,
+            lanSuffix = net.optString("lanDnsSuffix"),
         )
 
         return buildString {
@@ -237,10 +286,16 @@ object CoreConfig {
                     cnRules.isNotEmpty() -> append(cnRules)
                 }
             }
-            // 国内解析器本身必须直连：respect-rules 下若不放行，查询会命中 MATCH
-            // 绕进隧道，等于换了 DNS 却仍在境外解析（还多一跳）。
-            if (cnDirect && dns.isNotEmpty()) {
-                for (ip in CN_DNS) appendLine("  - IP-CIDR,$ip/32,DIRECT,no-resolve")
+            // 解析器的流量必须直连：respect-rules 下若不放行，查询会命中 MATCH
+            // 绕进隧道 —— 内网 DNS 在隧道另一头根本不存在，等于解析直接超时。
+            // 国内解析器同理：换了 DNS 却仍在境外解析，还多一跳。
+            if (dns.isNotEmpty()) {
+                lanDnsAddr(lanDns)?.let { ip ->
+                    appendLine("  - IP-CIDR,$ip/${if (ip.contains(':')) 128 else 32},DIRECT,no-resolve")
+                }
+                if (cnDirect) {
+                    for (ip in CN_DNS) appendLine("  - IP-CIDR,$ip/32,DIRECT,no-resolve")
+                }
             }
             // 用户写了 MATCH 就用它兜底，否则用默认的「其余全走代理」
             appendLine(userMatch ?: "  - MATCH,PROXY")
@@ -308,7 +363,8 @@ object CoreConfig {
 
     /**
      * 与桌面 render_dns 同口径：nameserver 只放国外解析器，国内域名在
-     * `cnDomains` 非空时改走 `nameserver-policy` 指定的国内解析器。
+     * `cnDomains` 非空时改走 `nameserver-policy` 指定的国内解析器；
+     * `lanDns` 非空时内网域名后缀也走 policy，交给用户自己的内网 DNS。
      */
     private fun renderDns(
         mode: String,
@@ -317,6 +373,8 @@ object CoreConfig {
         ipv6: Boolean,
         cnDomains: List<String>,
         cnRuleSet: Boolean = false,
+        lanDns: String = "",
+        lanSuffix: String = "",
     ): String {
         if (mode == "off") return ""
         val servers = if (mode == "custom") {
@@ -324,6 +382,14 @@ object CoreConfig {
         } else {
             listOf("https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query")
         }.ifEmpty { listOf("https://1.1.1.1/dns-query") }
+
+        // 内网 DNS 只在用户显式填了地址时起作用，没填就完全不碰 DNS 策略
+        val lanIp = lanDnsAddr(lanDns)
+        val suffixes = if (lanIp != null) {
+            lanSuffixes(lanSuffix).ifEmpty { LAN_DNS_SUFFIXES }
+        } else {
+            emptyList()
+        }
 
         return buildString {
             appendLine("dns:")
@@ -344,23 +410,29 @@ object CoreConfig {
                 appendLine("    - '*.local'")
                 appendLine("    - '+.msftconnecttest.com'")
                 appendLine("    - '+.msftncsi.com'")
+                // 内网域名不能拿假 IP：要解析出真实内网地址才能落到 lan 规则集上直连
+                for (suf in suffixes) appendLine("    - '+.$suf'")
             }
             appendLine("  nameserver:")
             servers.forEach { appendLine("    - $it") }
-            // 国内域名用国内解析器：nameserver 里只有国外 DoH，respect-rules 又会把
-            // 它钉在隧道上，于是「直连的站」仍要绕代理解析、拿到的还是境外 CDN 节点。
-            // nameserver-policy 优先于 nameserver，境外域名不受影响。
+            // 国内域名的解析器与内网域名的解析器共用一个 `nameserver-policy:` 头：
+            // 顶层键写两次会得到 `mapping key already defined`，内核拒绝启动。
+            val policy = StringBuilder()
+            if (lanIp != null) {
+                policy.appendLine("    # 内网域名 → 内网解析器：公网 DoH 对 nas.lan 只会回 NXDOMAIN")
+                for (suf in suffixes) policy.appendLine("    \"+.$suf\": [$lanIp]")
+            }
             if (cnRuleSet) {
                 // 一份清单同时驱动路由与 DNS：11 万条逐条铺 policy 会让 dns 段涨到
                 // 4 MB 以上，改为引用上面 rule-providers 里的 cn-domain，一行顶全部。
-                appendLine("  nameserver-policy:")
-                appendLine("    \"rule-set:cn-domain\": [${CN_DNS[0]}, ${CN_DNS[1]}]")
+                policy.appendLine("    \"rule-set:cn-domain\": [${CN_DNS[0]}, ${CN_DNS[1]}]")
             } else if (cnDomains.isNotEmpty()) {
+                policy.appendLine("    # 国内域名 → 国内解析器（直连，见 rules 里的 IP-CIDR 段）")
+                for (d in cnDomains) policy.appendLine("    \"+.$d\": [${CN_DNS[0]}, ${CN_DNS[1]}]")
+            }
+            if (policy.isNotEmpty()) {
                 appendLine("  nameserver-policy:")
-                appendLine("    # 国内域名 → 国内解析器（直连，见 rules 里的 IP-CIDR 段）")
-                for (d in cnDomains) {
-                    appendLine("    \"+.$d\": [${CN_DNS[0]}, ${CN_DNS[1]}]")
-                }
+                append(policy)
             }
         }
     }

@@ -182,6 +182,8 @@ export class DesktopAdapter implements EngineAdapter {
       {
         dnsMode: opts.settings.dnsMode,
         dnsCustom: opts.settings.dnsCustom,
+        lanDns: opts.settings.lanDns ?? '',
+        lanDnsSuffix: opts.settings.lanDnsSuffix ?? '',
         dnsGuard: opts.settings.dnsLeak,
         ipFamily: opts.settings.ipFamily,
         subExit: opts.settings.subExit ?? 'warp',

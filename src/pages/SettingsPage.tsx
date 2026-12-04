@@ -806,6 +806,22 @@ export function SettingsPage() {
               placeholder="8.8.8.8, 1.1.1.1" style={{ width: 200 }} />
           } />
         )}
+        {/* 内网 DNS：公网 DoH 对 nas.lan 只会回 NXDOMAIN，连上 VPN 后内网设备就打不开。
+            DNS 禁用时不接管解析，这一项留着没有意义，直接不渲染。 */}
+        {s.dnsMode !== 'off' && (
+          <>
+            <FieldRow stack title={t('lanDns')} desc={t('lanDnsDesc')} control={
+              <input className="input" value={s.lanDns} onChange={(e) => store.setSetting('lanDns', e.target.value)}
+                placeholder="192.168.1.1" style={{ width: 200 }} />
+            } />
+            {s.lanDns.trim() !== '' && (
+              <FieldRow stack title={t('lanDnsSuffix')} desc={t('lanDnsSuffixDesc')} control={
+                <input className="input" value={s.lanDnsSuffix} onChange={(e) => store.setSetting('lanDnsSuffix', e.target.value)}
+                  placeholder="lan, home, internal" style={{ width: 240 }} />
+              } />
+            )}
+          </>
+        )}
         <FieldRow title={t('dnsLeak')} desc={t('dnsLeakDesc')} control={
           <Toggle checked={s.dnsLeak} onChange={(v) => store.setSetting('dnsLeak', v)} />
         } />

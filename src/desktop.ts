@@ -164,6 +164,10 @@ export interface RegionOption {
 export interface NetOptions {
   dnsMode: 'preset' | 'custom' | 'off'
   dnsCustom: string
+  /** 内网 DNS（如 192.168.1.1）：填了则内网域名后缀改由它解析 */
+  lanDns?: string
+  /** 内网域名后缀（逗号分隔，空用内置默认集合） */
+  lanDnsSuffix?: string
   dnsGuard: boolean
   ipFamily: 'v4' | 'v6' | 'dual'
   subExit: 'warp' | 'node'
@@ -370,6 +374,8 @@ export function initDesktopBridge() {
         endpointPort: endpoint?.port ?? null,
         dnsMode: net?.dnsMode ?? 'preset',
         dnsCustom: net?.dnsCustom ?? '',
+        lanDns: net?.lanDns ?? '',
+        lanDnsSuffix: net?.lanDnsSuffix ?? '',
         dnsGuard: net?.dnsGuard ?? true,
         ipFamily: net?.ipFamily ?? 'v4',
         subExit: net?.subExit ?? 'warp',

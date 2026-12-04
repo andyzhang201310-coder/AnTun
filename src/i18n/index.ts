@@ -478,6 +478,10 @@ const zh: Record<string, string> = {
   dnsOff: '禁用 DNS 改写',
   dnsLeak: 'DNS 防泄漏',
   dnsLeakDesc: 'fake-ip + 加密 DNS 经隧道解析，避免系统明文 DNS 外泄',
+  lanDns: '内网 DNS',
+  lanDnsDesc: '路由器 / NAS 的 DNS 地址（如 192.168.1.1）。填了以后 nas.lan 这类内网域名改由它解析，公网域名仍走上面的解析器，不受影响。留空则不接管内网解析。',
+  lanDnsSuffix: '内网域名后缀',
+  lanDnsSuffixDesc: '逗号分隔，留空用默认：lan / local / home / home.arpa / internal / intranet / localdomain',
   // 本地存储（1.9.26）
   cardStorage: '本地存储',
   storageDesc: '订阅地址、节点分享链接与收藏都以 AES-GCM 密文存放。旧版本写下的明文会让数据库文件里留下可被翻出来的物理残留，下面的入口可把它们彻底抹掉。',
@@ -1021,6 +1025,10 @@ const en: Record<string, string> = {
   dnsOff: 'Disable DNS rewrite',
   dnsLeak: 'DNS leak guard',
   dnsLeakDesc: 'fake-ip + encrypted DNS resolved inside the tunnel, no plaintext leaks',
+  lanDns: 'LAN DNS',
+  lanDnsDesc: 'DNS of your router / NAS (e.g. 192.168.1.1). Internal names such as nas.lan are resolved through it; public names still use the resolvers above and are unaffected. Leave empty to keep internal resolution untouched.',
+  lanDnsSuffix: 'Internal domain suffixes',
+  lanDnsSuffixDesc: 'Comma separated. Empty uses the defaults: lan / local / home / home.arpa / internal / intranet / localdomain',
   // Local storage (1.9.26)
   cardStorage: 'Local storage',
   storageDesc: 'Subscription URLs, node links and favorites are stored as AES-GCM ciphertext. Plaintext written by older versions can still leave recoverable blocks inside the database files — use the action below to wipe them for good.',
