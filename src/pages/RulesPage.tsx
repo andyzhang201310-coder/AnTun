@@ -20,7 +20,7 @@ export function RulesPage() {
   // 广告拦截清单以 Rust 侧为唯一来源，这里只取条数和样例做展示
   const [adInfo, setAdInfo] = useState<{ count: number; samples: string[] } | null>(null)
   // 国内直连清单同理：条数随包固定，取不到就显示「—」
-  const [cnInfo, setCnInfo] = useState<{ count: number; samples: string[] } | null>(null)
+  const [cnInfo, setCnInfo] = useState<{ count: number; proxyCount: number; samples: string[] } | null>(null)
 
   useEffect(() => {
     const desk = (window as any).AnTunDesktop
@@ -82,7 +82,7 @@ export function RulesPage() {
         {/* 三种模式的实际差别只有一句说明，放在分段下面比塞进选项标签里清楚 */}
         <div className="d" style={{ marginTop: 10 }}>
           {settings.proxyMode === 'bypass-mainland'
-            ? tr('proxyModeBypassDesc', settings.lang, { n: cnInfo?.count ?? '—' })
+            ? tr('proxyModeBypassDesc', settings.lang, { n: cnInfo?.count ?? '—', p: cnInfo?.proxyCount ?? '—' })
             : settings.proxyMode === 'global'
               ? t('proxyModeGlobalDesc')
               : t('proxyModeCustomDesc')}

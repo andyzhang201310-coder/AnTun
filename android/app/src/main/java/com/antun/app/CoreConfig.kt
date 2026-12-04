@@ -168,6 +168,11 @@ object CoreConfig {
                     appendLine("    behavior: classical")
                     appendLine("    format: yaml")
                     appendLine("    path: '$rulesDir/lan.yaml'")
+                    appendLine("  proxy:")
+                    appendLine("    type: file")
+                    appendLine("    behavior: domain")
+                    appendLine("    format: yaml")
+                    appendLine("    path: '$rulesDir/proxy.yaml'")
                     appendLine("  cn-ip:")
                     appendLine("    type: file")
                     appendLine("    behavior: ipcidr")
@@ -217,11 +222,13 @@ object CoreConfig {
             // 广告/追踪域名在 MATCH 之前判 REJECT：顺序不能反，否则会被 MATCH 全吃掉。
             // provider 已在上面定义，这里只引用一次，不再逐条铺 DOMAIN-SUFFIX。
             if (adProvider.isNotEmpty()) append(AdBlock.RULE_LINE)
-            // 国内直连：IP 段在前、域名在后（与 Karing 一致）。IP 段不带 no-resolve，
-            // 允许对域名做一次真实解析 —— 清单外的长尾国内站靠这一步被判成直连。
+            // 国内直连：强制代理层在前，IP 段其次、域名最后（与 Karing 一致）。
+            // proxy 必须排在 cn-ip 之前 —— IP 判据允许解析，被墙域名解析到国内 CDN
+            // 的 IP 段就会被抢先判成直连，表现为打不开且不报错。
             if (cnDirect) {
                 when {
                     rulesDir != null -> {
+                        appendLine("  - RULE-SET,proxy,PROXY")
                         appendLine("  - RULE-SET,cn-ip,DIRECT")
                         appendLine("  - RULE-SET,cn-domain,DIRECT")
                     }

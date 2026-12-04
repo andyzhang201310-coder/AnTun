@@ -1236,7 +1236,10 @@ fn render_config(
     // IP 段不带 no-resolve，允许对域名做一次真实解析 —— 清单外的长尾国内站靠这一步
     // 被判成直连；代价是每个未命中域名的连接多一次 DNS（走 nameserver-policy 的
     // 国内解析器，不受污染影响）。
-    let (rule_providers, lan_block, cn_block) = match rules_dir {
+    //
+    // 强制代理层（proxy）必须排在 cn-ip / cn-domain **之前**：允许解析意味着被墙域名
+    // 只要解析到国内 CDN 的 IP 段就会被 cn-ip 抢先判成直连 —— 打不开且不报错。
+    let (rule_providers, lan_block, proxy_block, cn_block) = match rules_dir {
         Some(dir) => (
             format!(
 "  lan:
@@ -1244,6 +1247,11 @@ fn render_config(
     behavior: classical
     format: yaml
     path: '{dir}/lan.yaml'
+  proxy:
+    type: file
+    behavior: domain
+    format: yaml
+    path: '{dir}/proxy.yaml'
   cn-ip:
     type: file
     behavior: ipcidr
@@ -1257,6 +1265,11 @@ fn render_config(
 "
             ),
             String::from("  - RULE-SET,lan,DIRECT\n"),
+            if cn_direct {
+                String::from(crate::cn_direct::proxy_rule())
+            } else {
+                String::new()
+            },
             if cn_direct {
                 String::from("  - RULE-SET,cn-ip,DIRECT\n  - RULE-SET,cn-domain,DIRECT\n")
             } else {
@@ -1275,6 +1288,7 @@ fn render_config(
                    - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve\n  \
                    - DOMAIN-SUFFIX,local,DIRECT\n",
             ),
+            String::new(),
             String::new(),
         ),
     };
@@ -1326,7 +1340,7 @@ proxy-groups:
       - {outbound}
 
 rules:
-{dns_rules}{lan_block}{user_body}{ad_rule}{cn_block}{match_rule}{tun_block}"#,
+{dns_rules}{lan_block}{user_body}{ad_rule}{proxy_block}{cn_block}{match_rule}{tun_block}"#,
         protocol = protocol,
         port = port,
         api_port = api_port,
@@ -1342,6 +1356,7 @@ rules:
         providers_block = providers_block,
         ad_rule = ad_rule,
         lan_block = lan_block,
+        proxy_block = proxy_block,
         cn_block = cn_block,
         user_body = user_body,
         match_rule = match_rule,
@@ -2828,18 +2843,38 @@ mod tests {
         let match_pos = cfg.find("  - MATCH,PROXY").expect("缺少 MATCH 规则");
         assert!(ip < dom, "IP 判据要排在域名判据之前（与 Karing 一致）");
         assert!(dom < match_pos, "国内判据必须在 MATCH 之前，否则永远命中不到");
-        // 三份规则集都要有定义，且必须出现在规则引用之前
+        // 强制代理层必须排在 cn-ip 之前：cn-ip 允许对域名做真实解析，被墙域名若
+        // 解析到国内 CDN 的 IP 段就会被 cn-ip 抢先判成直连 —— 打不开且不报错。
+        let prox = cfg
+            .find("  - RULE-SET,proxy,PROXY")
+            .expect("缺少强制代理层");
+        assert!(prox < ip, "强制代理层必须排在 cn-ip 之前");
+        // 四份规则集都要有定义，且必须出现在规则引用之前
         assert!(cfg.contains("  lan:\n    type: file\n    behavior: classical"), "缺少内网规则集定义");
+        assert!(cfg.contains("  proxy:\n    type: file\n    behavior: domain"), "缺少强制代理规则集定义");
         assert!(cfg.contains("  cn-ip:\n    type: file\n    behavior: ipcidr"), "缺少 IP 规则集定义");
         assert!(cfg.contains("  cn-domain:\n    type: file\n    behavior: domain"), "缺少域名规则集定义");
         let prov = cfg.find("rule-providers:").expect("缺少 rule-providers 段");
-        assert!(prov < ip, "provider 定义必须在 rules 之前");
+        assert!(prov < prox, "provider 定义必须在 rules 之前");
         // 本用例 ad_block=false，此时也必须有且只有一个头
         assert_eq!(
             cfg.lines().filter(|l| l.trim_end() == "rule-providers:").count(),
             1,
             "没有广告时也必须且只能有一个头"
         );
+    }
+
+    #[test]
+    fn proxy_layer_only_in_bypass_mainland() {
+        // 自定义模式下用户自己排规则，插一层强制代理会和用户的 DIRECT 规则打架；
+        // 全局模式本来就全走代理，这层没有意义。
+        for mode in ["custom", "global"] {
+            let cfg = cfg_mode("preset", true, "warp", false, "proxy", false, mode);
+            assert!(
+                !cfg.contains("RULE-SET,proxy"),
+                "{mode} 模式下不该注入强制代理层"
+            );
+        }
     }
 
     #[test]

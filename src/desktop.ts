@@ -260,7 +260,7 @@ declare global {
       notifyStatus: (connected: boolean) => Promise<void>
       adBlockInfo: () => Promise<{ count: number; samples: string[] }>
       /** 国内直连清单的条数（规则页展示用，与广告清单同一套口径） */
-      cnDirectInfo: () => Promise<{ count: number; samples: string[] }>
+      cnDirectInfo: () => Promise<{ count: number; ipCount: number; proxyCount: number; samples: string[] }>
       /** 进程图标：从 exe 里抽出来转成 PNG data URL，取不到返回 null */
       appIcon: (process: string) => Promise<string | null>
       quit: () => Promise<void>
@@ -354,7 +354,7 @@ export function initDesktopBridge() {
     notifyStatus: (connected) => invoke<void>('notify_status', { connected }),
     // 广告拦截清单信息（条数 + 样例），规则页展示用；以 Rust 里的清单为唯一来源
     adBlockInfo: () => invoke<{ count: number; samples: string[] }>('ad_block_info'),
-    cnDirectInfo: () => invoke<{ count: number; samples: string[] }>('cn_direct_info'),
+    cnDirectInfo: () => invoke<{ count: number; ipCount: number; proxyCount: number; samples: string[] }>('cn_direct_info'),
     // 连接明细里的应用图标：Rust 侧从进程 exe 抽图标并编码成 PNG data URL
     appIcon: (process) => invoke<string | null>('app_icon', { process }),
     // 前端完成断连后通知 Rust 主进程退出

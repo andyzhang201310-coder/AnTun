@@ -253,18 +253,23 @@ class CoreConfigTest {
         val dir = "/data/user/0/com.antun.app/files/antun/rules"
         val yaml = CoreConfig.render(r, 42, "s", rulesDir = dir)
 
-        // 三份 provider 定义齐全，且路径是绝对路径（内核按 -d 之外的白名单校验）
+        // 四份 provider 定义齐全，且路径是绝对路径（内核按 -d 之外的白名单校验）
         assertTrue("缺 lan provider", yaml.contains("  lan:\n    type: file\n    behavior: classical"))
+        assertTrue("缺强制代理规则集", yaml.contains("  proxy:\n    type: file\n    behavior: domain"))
         assertTrue("缺 IP 规则集", yaml.contains("  cn-ip:\n    type: file\n    behavior: ipcidr"))
         assertTrue("缺域名规则集", yaml.contains("  cn-domain:\n    type: file\n    behavior: domain"))
         assertTrue("路径必须是绝对路径", yaml.contains("path: '$dir/cn-domain.yaml'"))
 
-        // 引用顺序：内网 → IP 判据 → 域名判据 → MATCH
+        // 引用顺序：内网 → 强制代理 → IP 判据 → 域名判据 → MATCH
         val lan = yaml.indexOf("  - RULE-SET,lan,DIRECT")
+        val prox = yaml.indexOf("  - RULE-SET,proxy,PROXY")
         val ip = yaml.indexOf("  - RULE-SET,cn-ip,DIRECT")
         val dom = yaml.indexOf("  - RULE-SET,cn-domain,DIRECT")
         val match = yaml.indexOf("  - MATCH,PROXY")
         assertTrue("缺内网引用", lan >= 0)
+        assertTrue("缺强制代理引用", prox >= 0)
+        // cn-ip 允许解析域名：被墙域名解析到国内 CDN 就会被抢先判直连，proxy 必须在前
+        assertTrue("强制代理层必须排在 cn-ip 之前", lan < prox && prox < ip)
         assertTrue("IP 判据要排在域名判据之前", ip in 1 until dom)
         assertTrue("国内判据必须在 MATCH 之前", dom < match)
 
@@ -279,6 +284,7 @@ class CoreConfigTest {
         val plain = CoreConfig.render(req(), 42, "s", rulesDir = dir)
         assertTrue("内网直连应恒启用", plain.contains("  - RULE-SET,lan,DIRECT"))
         assertTrue("custom 不该带国内判据", !plain.contains("RULE-SET,cn-"))
+        assertTrue("custom 也不该带强制代理层", !plain.contains("RULE-SET,proxy"))
     }
 
     @Test

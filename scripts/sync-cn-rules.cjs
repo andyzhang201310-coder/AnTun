@@ -1,21 +1,31 @@
 #!/usr/bin/env node
-// 生成「国内直连」清单（域名 + IP 段）。
+// 生成「国内分流」清单（直连域名 + 直连 IP 段 + 强制代理域名）。
 //
 // 来源：Loyalsoldier/clash-rules（GPL-3.0，与本项目同协议）
-//   direct.txt  → 域名（约 11 万条，v2fly direct 分类，含 +. 后缀语义）
+//   direct.txt  → 国内域名（约 11 万条，v2fly direct 分类，含 +. 后缀语义）
 //   cncidr.txt  → 国内 CIDR（约 5400 条）
+//   gfw.txt     → 被墙域名（约 4500 条，用于强制代理层）
 //
 // 用法：
-//   node scripts/sync-cn-rules.cjs            联网抓取并重写两个 assets 文件
+//   node scripts/sync-cn-rules.cjs            联网抓取并重写三个 assets 文件
 //   node scripts/sync-cn-rules.cjs --offline  用 .tmp-tv/src 下的缓存（无网时）
 //   node scripts/sync-cn-rules.cjs --check    只校验现有文件，不写盘
 //
 // 产物（两端共用同一份，桌面端 include_str! 内联、安卓读 assets）：
 //   android/app/src/main/assets/cn-direct-domains.txt  每行一个裸域名
 //   android/app/src/main/assets/cn-ip-cidr.txt         每行一个 CIDR
+//   android/app/src/main/assets/cn-proxy-domains.txt   每行一个裸域名（被墙）
 //
 // 注意：产物是「裸域名」，由原生侧渲染成 DOMAIN-SUFFIX / 规则集 payload 的 +.domain。
 // 清单本体不带 +. 前缀，是为了让两端解析逻辑与既有清单格式保持一致。
+//
+// 为什么需要 cn-proxy：直连判据里有 `RULE-SET,cn-ip`（允许解析），一个被墙域名只要
+// 解析落在国内 CDN 的 IP 段上，就会被 IP 判据抢先判成直连 —— 结果是打不开且不报错，
+// 极难定位。强制代理层排在 cn-ip / cn-domain **之前**，把这类域名提前截走。
+//
+// 两个清单存在重叠（实测 36 条完全重叠 + 26 条父域重叠，如 recaptcha.net、
+// bloomberg.cn），这里**刻意不剔除**：重叠项恰恰是「被墙但被 direct 清单误收」的
+// 域名，靠 proxy 层在前覆盖直连误判，比剔掉更正确。
 
 'use strict'
 
@@ -27,17 +37,27 @@ const ROOT = path.resolve(__dirname, '..')
 const ASSETS = path.join(ROOT, 'android/app/src/main/assets')
 const DOMAIN_OUT = path.join(ASSETS, 'cn-direct-domains.txt')
 const IP_OUT = path.join(ASSETS, 'cn-ip-cidr.txt')
+const PROXY_OUT = path.join(ASSETS, 'cn-proxy-domains.txt')
 const CACHE_DIR = path.join(ROOT, '.tmp-tv/src')
 
 const SRC = {
-  domain: 'https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/direct.txt',
+  direct: 'https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/direct.txt',
   ip: 'https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/cncidr.txt',
+  gfw: 'https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/gfw.txt',
 }
 const MODE = process.argv.includes('--check')
   ? 'check'
   : process.argv.includes('--offline')
     ? 'offline'
     : 'fetch'
+
+// 人工补充：gfw.txt 只列了这几个父域的**部分子域**（如 admin./api.recaptcha.net），
+// 父域本身被 direct 清单误收 → 同域其他子域（www.recaptcha.net）走直连打不开。
+// 按父域升级进强制代理层。清单很小，逐个注明理由，不要凭感觉往里加：
+//   recaptcha.net      Google 验证码，境内不通；gfw 只列了 4 个子域
+//   play-analytics.com Google Play 统计；gfw 只列了 cg. 子域
+//   jiepang.com        街旁（hk./tw. 被墙）；站点已停止服务，父域升级无误伤
+const EXTRA_PROXY = ['jiepang.com', 'play-analytics.com', 'recaptcha.net']
 
 // ---------- 抓取 ----------
 
@@ -130,10 +150,10 @@ function parseCidr(raw) {
 }
 
 /** 读现有清单里的裸域名（用于合并人工精选，避免全量替换时丢掉 direct.txt 没有的项） */
-function existingDomains() {
-  if (!fs.existsSync(DOMAIN_OUT)) return []
+function existingDomainsFrom(file) {
+  if (!fs.existsSync(file)) return []
   const out = []
-  for (const line of fs.readFileSync(DOMAIN_OUT, 'utf8').split(/\r?\n/)) {
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
     const s = line.trim()
     if (s && !s.startsWith('#')) {
       const d = normDomain(s)
@@ -142,6 +162,9 @@ function existingDomains() {
   }
   return out
 }
+
+const existingDomains = () => existingDomainsFrom(DOMAIN_OUT)
+const existingProxyDomains = () => existingDomainsFrom(PROXY_OUT)
 
 function existingCidrs() {
   if (!fs.existsSync(IP_OUT)) return []
@@ -172,22 +195,30 @@ async function main() {
   if (MODE === 'check') {
     const doms = existingDomains()
     const cidrs = existingCidrs()
+    const prox = existingProxyDomains()
     const ok =
       doms.length > 1000 &&
       cidrs.length > 1000 &&
+      prox.length > 500 &&
       doms.every((d) => d === d.toLowerCase() && !d.includes('*') && !d.includes(' ')) &&
+      prox.every((d) => d === d.toLowerCase() && !d.includes('*') && !d.includes(' ')) &&
       cidrs.every((c) => parseCidr(c) === c) &&
       new Set(doms).size === doms.length &&
+      new Set(prox).size === prox.length &&
       new Set(cidrs).size === cidrs.length
-    console.log(`域名 ${doms.length} 条，CIDR ${cidrs.length} 条，校验${ok ? '通过' : '失败'}`)
+    console.log(
+      `域名 ${doms.length} 条，CIDR ${cidrs.length} 条，强制代理 ${prox.length} 条，校验${ok ? '通过' : '失败'}`
+    )
     process.exit(ok ? 0 : 1)
   }
 
   const keepDomains = existingDomains()
   const keepCidrs = existingCidrs()
+  const keepProxy = existingProxyDomains()
 
   const rawDomain = await load('direct')
   const rawIp = await load('ip')
+  const rawGfw = await load('gfw')
 
   const domSet = new Set(keepDomains)
   for (const it of payloadItems(rawDomain)) {
@@ -199,8 +230,17 @@ async function main() {
     const c = parseCidr(it)
     if (c) cidrSet.add(c)
   }
+  const proxySet = new Set(keepProxy)
+  for (const it of payloadItems(rawGfw)) {
+    const d = normDomain(it)
+    if (d) proxySet.add(d)
+  }
+  for (const d of EXTRA_PROXY) {
+    if (normDomain(d)) proxySet.add(d)
+  }
 
   const doms = [...domSet].sort()
+  const prox = [...proxySet].sort()
   const cidrs = [...cidrSet].sort((a, b) => {
     const [ai, ab] = a.split('/')
     const [bi, bb] = b.split('/')
@@ -227,10 +267,23 @@ async function main() {
       '\n',
     'utf8'
   )
+  fs.writeFileSync(
+    PROXY_OUT,
+    header(
+      '强制代理域名清单（被墙）',
+      'Loyalsoldier/clash-rules gfw.txt',
+      prox.length,
+      '裸域名，渲染时按规则集 +.后缀 处理；排在 cn-ip / cn-domain 之前，优先命中。'
+    ) +
+      prox.join('\n') +
+      '\n',
+    'utf8'
+  )
 
   const kb = (p) => (fs.statSync(p).size / 1024).toFixed(0)
   console.log(`域名 ${doms.length} 条 → ${path.relative(ROOT, DOMAIN_OUT)} (${kb(DOMAIN_OUT)} KB)`)
   console.log(`CIDR ${cidrs.length} 条 → ${path.relative(ROOT, IP_OUT)} (${kb(IP_OUT)} KB)`)
+  console.log(`强制代理 ${prox.length} 条 → ${path.relative(ROOT, PROXY_OUT)} (${kb(PROXY_OUT)} KB)`)
 }
 
 main().catch((e) => {

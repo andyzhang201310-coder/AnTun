@@ -337,6 +337,8 @@ object NativeOps {
             val all = CnDirect.domains(activity)
             JSONObject().apply {
                 put("count", all.size)
+                put("ipCount", CnDirect.ipCount(activity))
+                put("proxyCount", CnDirect.proxyCount(activity))
                 put("samples", org.json.JSONArray(all.take(6)))
             }
         }

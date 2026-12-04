@@ -23,6 +23,7 @@ object CnDirect {
 
     private const val DOMAIN_ASSET = "cn-direct-domains.txt"
     private const val IP_ASSET = "cn-ip-cidr.txt"
+    private const val PROXY_ASSET = "cn-proxy-domains.txt"
 
     /**
      * 内网直连（与桌面 `cn_direct::LAN_RULES` 同口径）。
@@ -41,6 +42,7 @@ object CnDirect {
 
     private var cachedDomains: List<String>? = null
     private var cachedIps: List<String>? = null
+    private var cachedProxies: List<String>? = null
 
     /** 读取并缓存域名列表；读不到就当空（连接照常，只是国内判据不生效） */
     fun domains(context: Context): List<String> {
@@ -58,6 +60,20 @@ object CnDirect {
         return list
     }
 
+    /**
+     * 强制代理域名（被墙）。
+     *
+     * 单独一层排在 `cn-ip` / `cn-domain` **之前**：国内 IP 判据允许对域名做真实解析，
+     * 被墙域名一旦解析到国内 CDN 的 IP 段就会被抢先判成直连 —— 打不开且不报错。
+     * 清单与直连清单有几十条重叠，靠顺序覆盖，不做剔除。
+     */
+    fun proxyDomains(context: Context): List<String> {
+        cachedProxies?.let { return it }
+        val list = readAsset(context, PROXY_ASSET)
+        cachedProxies = list
+        return list
+    }
+
     private fun readAsset(context: Context, name: String): List<String> = runCatching {
         context.assets.open(name).bufferedReader().useLines { lines ->
             lines.map { it.trim() }
@@ -68,7 +84,7 @@ object CnDirect {
     }.getOrElse { emptyList() }
 
     /**
-     * 把三份规则集写到 `dir`，返回是否成功。
+     * 把四份规则集写到 `dir`，返回是否成功。
      *
      * 失败由调用方降级（不带国内判据，全走代理），**不阻断连接**：写盘失败的正常
      * 场景是存储满，这时让用户连不上比绕代理更糟。
@@ -78,6 +94,7 @@ object CnDirect {
      */
     fun materialize(context: Context, dir: File): Boolean = runCatching {
         dir.mkdirs()
+        writeProvider(File(dir, "proxy.yaml"), proxyDomains(context)) { "+.$it" }
         writeProvider(File(dir, "cn-domain.yaml"), domains(context)) { "+.$it" }
         writeProvider(File(dir, "cn-ip.yaml"), ipCidrs(context)) { it }
         writeProvider(File(dir, "lan.yaml"), LAN_RULES) { it }
@@ -111,4 +128,7 @@ object CnDirect {
 
     /** 规则页展示用的 IP 段条数 */
     fun ipCount(context: Context): Int = ipCidrs(context).size
+
+    /** 规则页展示用的强制代理域名条数 */
+    fun proxyCount(context: Context): Int = proxyDomains(context).size
 }

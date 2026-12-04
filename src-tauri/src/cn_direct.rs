@@ -15,8 +15,9 @@
 //!   provider 形式下规则段只留两行 `RULE-SET`、DNS 段只留一行 `rule-set:` 引用。
 //!
 //! 清单规模（`scripts/sync-cn-rules.cjs` 生成）：
-//!   域名约 11 万条（Loyalsoldier direct.txt，已剔除单标签项，`cn` 单独保留）
-//!   IP 段约 5400 条（同仓库 cncidr.txt，含 IPv6；/8 及更宽的段已丢弃）
+//!   直连域名约 11 万条（Loyalsoldier direct.txt，已剔除单标签项，`cn` 单独保留）
+//!   直连 IP 段约 5400 条（同仓库 cncidr.txt，含 IPv6；/8 及更宽的段已丢弃）
+//!   强制代理域名约 4500 条（同仓库 gfw.txt，被墙域名）
 
 use std::io::Write;
 use std::path::Path;
@@ -29,6 +30,10 @@ const RAW_DOMAIN: &str = include_str!(concat!(
 const RAW_IP: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../android/app/src/main/assets/cn-ip-cidr.txt"
+));
+const RAW_PROXY: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../android/app/src/main/assets/cn-proxy-domains.txt"
 ));
 
 /// 内网直连（与安卓 `CoreConfig` 的 `LAN_RULES` 同口径）。
@@ -58,8 +63,9 @@ fn parse(raw: &'static str) -> Vec<&'static str> {
 
 static DOMAINS: OnceLock<Vec<&'static str>> = OnceLock::new();
 static IPS: OnceLock<Vec<&'static str>> = OnceLock::new();
+static PROXIES: OnceLock<Vec<&'static str>> = OnceLock::new();
 
-/// 域名清单（已排序去重）。11 万条排序只做一次，之后直接复用。
+/// 直连域名清单（已排序去重）。11 万条排序只做一次，之后直接复用。
 pub fn domains() -> &'static [&'static str] {
     DOMAINS.get_or_init(|| parse(RAW_DOMAIN))
 }
@@ -67,6 +73,20 @@ pub fn domains() -> &'static [&'static str] {
 /// 国内 IP 段清单（已排序去重，含 IPv6）
 pub fn ip_cidrs() -> &'static [&'static str] {
     IPS.get_or_init(|| parse(RAW_IP))
+}
+
+/// 强制代理域名清单（被墙，已排序去重）。
+///
+/// 单独一层放在 `cn-ip` / `cn-domain` **之前**：国内 IP 判据允许对域名做真实解析，
+/// 被墙域名一旦解析到国内 CDN 的 IP 段就会被抢先判成直连 —— 打不开且不报错。
+/// 这一层把它们提前截走。清单与直连清单有几十条重叠，靠顺序覆盖，不做剔除。
+pub fn proxy_domains() -> &'static [&'static str] {
+    PROXIES.get_or_init(|| parse(RAW_PROXY))
+}
+
+/// 强制代理规则集引用行。与直连判据分开导出，便于渲染层保证顺序。
+pub fn proxy_rule() -> &'static str {
+    "  - RULE-SET,proxy,PROXY\n"
 }
 
 fn provider_body(items: impl Iterator<Item = String>) -> String {
@@ -98,12 +118,16 @@ fn write_provider(path: &Path, body: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// 把三份规则集写到 `dir`，返回内核配置里该引用的目录（已统一成正斜杠）。
+/// 把四份规则集写到 `dir`，返回内核配置里该引用的目录（已统一成正斜杠）。
 ///
 /// 失败时返回 Err 由调用方降级（不带国内规则，全走代理），**不阻断连接**：
 /// 写盘失败的正常场景是磁盘满，这时让用户连不上比绕代理更糟。
 pub fn materialize(dir: &Path) -> std::io::Result<String> {
     std::fs::create_dir_all(dir)?;
+    write_provider(
+        &dir.join("proxy.yaml"),
+        &provider_body(proxy_domains().iter().map(|d| format!("+.{d}"))),
+    )?;
     write_provider(
         &dir.join("cn-domain.yaml"),
         &provider_body(domains().iter().map(|d| format!("+.{d}"))),
@@ -125,6 +149,8 @@ pub fn materialize(dir: &Path) -> std::io::Result<String> {
 pub struct CnDirectInfo {
     pub count: usize,
     pub ip_count: usize,
+    /// 强制代理（被墙）域名条数
+    pub proxy_count: usize,
     pub samples: Vec<String>,
 }
 
@@ -134,6 +160,7 @@ pub fn cn_direct_info() -> CnDirectInfo {
     CnDirectInfo {
         count: all.len(),
         ip_count: ip_cidrs().len(),
+        proxy_count: proxy_domains().len(),
         samples: all.iter().take(6).map(|s| s.to_string()).collect(),
     }
 }
@@ -197,6 +224,38 @@ mod tests {
     }
 
     #[test]
+    fn proxy_list_is_sane() {
+        let all = proxy_domains();
+        assert!(all.len() > 500, "强制代理清单太短（{} 条）", all.len());
+        for d in all {
+            assert!(!d.contains(' '), "域名里不该有空格: {d}");
+            assert!(!d.contains('*'), "规则集不需要通配符: {d}");
+            assert_eq!(d.to_ascii_lowercase(), *d, "清单必须全小写: {d}");
+        }
+        assert!(all.windows(2).all(|w| w[0] < w[1]), "排序去重没生效");
+        // 单标签项绝不能进这一层：`+.cn` 会把整个 .cn 推去代理
+        for d in all {
+            assert!(d.contains('.'), "单标签项不能进强制代理层: {d}");
+        }
+        // 这几个必须被强制代理，否则「该翻的翻不出去」
+        for want in ["google.com", "github.com", "youtube.com"] {
+            assert!(all.contains(&want), "{want} 应当在强制代理清单里");
+        }
+    }
+
+    #[test]
+    fn proxy_layer_overrides_direct_on_overlap() {
+        // 两个清单存在刻意保留的重叠项（被墙但被 direct 清单误收，如 recaptcha.net）。
+        // 能不能纠正取决于渲染顺序 —— 由 core.rs 的规则顺序测试保证，这里只确认
+        // 重叠确实存在，避免有人「顺手」把它们剔掉后语义悄悄变了。
+        let overlap = proxy_domains()
+            .iter()
+            .filter(|d| domains().contains(d))
+            .count();
+        assert!(overlap > 0, "重叠项应刻意保留（当前 {} 条）", overlap);
+    }
+
+    #[test]
     fn materialize_writes_providers_and_is_idempotent() {
         let dir = std::env::temp_dir().join(format!("antun-rules-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -216,6 +275,11 @@ mod tests {
         let lan = std::fs::read_to_string(dir.join("lan.yaml")).unwrap();
         assert!(lan.contains("  - 'IP-CIDR,10.0.0.0/8,no-resolve'\n"));
         assert!(lan.contains("  - 'DOMAIN-SUFFIX,local'\n"));
+
+        let prox = std::fs::read_to_string(dir.join("proxy.yaml")).unwrap();
+        assert!(prox.starts_with("payload:\n"));
+        assert!(prox.contains("  - '+.google.com'\n"), "强制代理域名应带 +. 前缀");
+        assert_eq!(prox.lines().count(), proxy_domains().len() + 1);
 
         // 第二次调用内容一致（走「大小相同就跳过」分支），不应留下 tmp
         materialize(&dir).expect("二次落盘失败");
