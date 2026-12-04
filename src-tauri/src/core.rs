@@ -924,7 +924,14 @@ fn masque_proxy(name: &str, cred: &WarpCredential, mtu: u16, network_h2: bool, d
 /// 构建 DNS 段。
 /// preset 使用 IP 形式的 DoH（无需本地引导解析），配合 respect-rules 让解析走隧道；
 /// guard 开启 fake-ip，浏览器只把域名交给核心，避免系统 DNS 明文外泄。
-fn render_dns(dns_mode: &str, dns_custom: &str, guard: bool, ipv6: bool, cn_policy: bool) -> String {
+fn render_dns(
+    dns_mode: &str,
+    dns_custom: &str,
+    guard: bool,
+    ipv6: bool,
+    cn_policy: bool,
+    cn_rule_set: bool,
+) -> String {
     if dns_mode == "off" {
         return String::new();
     }
@@ -963,11 +970,21 @@ fn render_dns(dns_mode: &str, dns_custom: &str, guard: bool, ipv6: bool, cn_poli
     // 拿到的还是境外 CDN 节点 —— 连接直连了但一点没快。
     // 用 nameserver-policy 按域名分流，policy 优先于 nameserver，境外域名不受影响。
     if cn_policy {
-        s.push_str(&format!(
-            "  nameserver-policy:\n    # 国内域名 → 国内解析器（直连，见 rules 里的 CN_DNS 段）\n"
-        ));
-        for d in crate::cn_direct::domains() {
-            s.push_str(&format!("    \"+.{}\": [{}, {}]\n", d, CN_DNS[0], CN_DNS[1]));
+        if cn_rule_set {
+            // 一份清单同时驱动路由与 DNS。11 万条域名逐条铺 policy 会让 dns 段涨到
+            // 4 MB 以上，且每次启停都要重新解析；`rule-set:` 引用只需一行。
+            s.push_str(&format!(
+                "  nameserver-policy:\n    # 国内域名 → 国内解析器（引用 rule-providers 里的 cn-domain）\n    \"rule-set:cn-domain\": [{}, {}]\n",
+                CN_DNS[0], CN_DNS[1]
+            ));
+        } else {
+            // 回落路径：规则集不可用时逐条展开（仅测试与降级场景会走到）
+            s.push_str(&format!(
+                "  nameserver-policy:\n    # 国内域名 → 国内解析器（直连，见 rules 里的 CN_DNS 段）\n"
+            ));
+            for d in crate::cn_direct::domains() {
+                s.push_str(&format!("    \"+.{}\": [{}, {}]\n", d, CN_DNS[0], CN_DNS[1]));
+            }
         }
     }
     s
@@ -1065,6 +1082,9 @@ fn render_config(
     proxy_mode: &str,
     // 用户自定义规则：只有 custom 模式会带内容（见前端 buildUserRules）
     user_rules: &[UserRule],
+    // 规则集目录：`core_connect` 建连前把三份清单落盘后传入；None 表示落盘失败，
+    // 退回硬编码内网段（不带国内判据），保证仍能上网。
+    rules_dir: Option<&str>,
     api_secret: &str,
 ) -> String {
     let effective_mtu = if mtu > 0 { mtu } else { 1280 };
@@ -1075,7 +1095,14 @@ fn render_config(
     let bind_addr = if allow_lan { "0.0.0.0" } else { "127.0.0.1" };
     let ipv6 = ip_family != "v4";
     let cn_direct = proxy_mode == "bypass-mainland";
-    let dns_block = render_dns(dns_mode, dns_custom, dns_guard, ipv6, cn_direct);
+    let dns_block = render_dns(
+        dns_mode,
+        dns_custom,
+        dns_guard,
+        ipv6,
+        cn_direct,
+        rules_dir.is_some(),
+    );
     let dns_rules = if !dns_block.is_empty() && cn_direct {
         // 国内解析器的流量必须直连：respect-rules 下，223.5.5.5 不单独放行会命中
         // MATCH → 查询本身绕进隧道，等于没换解析器（还多一跳）。
@@ -1195,13 +1222,59 @@ fn render_config(
         ""
     };
 
-    // 国内直连：内置域名清单直接出局，不绕隧道（清单在 cn_direct.rs）。
-    // 顺序上放在广告规则之后、MATCH 之前 —— 广告命中要能先拦掉，
-    // 而两者都必须在 MATCH 之前，否则会被 MATCH 整段吃掉。
-    let cn_rules = if proxy_mode == "bypass-mainland" {
-        crate::cn_direct::rules()
-    } else {
-        String::new()
+    // 规则集：三份清单由 `core_connect` 在写配置前落盘（`cn_direct::materialize`），
+    // 这里只输出 `rule-providers` 定义和引用行。
+    //
+    // lan 恒启用 —— 内网直连与分流模式无关，TUN 会把 0.0.0.0/0 全接管，不放行的话
+    // 路由器管理页、NAS、投屏全被 MATCH 带走（表现为「连上 VPN 后局域网设备失联」）。
+    // 挪进规则集后，规则页对这几条的开关才真正起作用（此前写死在渲染函数里）。
+    //
+    // cn 判据只在 bypass-mainland 插入，顺序与 Karing 一致：**IP 段在前、域名在后**。
+    // IP 段不带 no-resolve，允许对域名做一次真实解析 —— 清单外的长尾国内站靠这一步
+    // 被判成直连；代价是每个未命中域名的连接多一次 DNS（走 nameserver-policy 的
+    // 国内解析器，不受污染影响）。
+    let (rule_providers, lan_block, cn_block) = match rules_dir {
+        Some(dir) => (
+            format!(
+"rule-providers:
+  lan:
+    type: file
+    behavior: classical
+    format: yaml
+    path: '{dir}/lan.yaml'
+  cn-ip:
+    type: file
+    behavior: ipcidr
+    format: yaml
+    path: '{dir}/cn-ip.yaml'
+  cn-domain:
+    type: file
+    behavior: domain
+    format: yaml
+    path: '{dir}/cn-domain.yaml'
+"
+            ),
+            String::from("  - RULE-SET,lan,DIRECT\n"),
+            if cn_direct {
+                String::from("  - RULE-SET,cn-ip,DIRECT\n  - RULE-SET,cn-domain,DIRECT\n")
+            } else {
+                String::new()
+            },
+        ),
+        // 落盘失败（磁盘满等）：退回硬编码内网段，不带国内判据 —— 全走代理仍能上网，
+        // 比「连不上」好。这种情况由 core_connect 记一条 warn。
+        None => (
+            String::new(),
+            String::from(
+                "  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve\n  \
+                   - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve\n  \
+                   - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve\n  \
+                   - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve\n  \
+                   - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve\n  \
+                   - DOMAIN-SUFFIX,local,DIRECT\n",
+            ),
+            String::new(),
+        ),
     };
 
     // 用户自定义规则：只认 custom 模式。bypass-mainland / global 由本函数按模式
@@ -1233,7 +1306,7 @@ unified-delay: true
 # 连接拿不到 PID）。always 只多一次本地 socket 归属查询，开销可忽略。
 find-process-mode: always
 
-{ad_provider}{dns_block}
+{ad_provider}{rule_providers}{dns_block}
 proxies:
 {proxies}
 proxy-groups:
@@ -1243,13 +1316,7 @@ proxy-groups:
       - {outbound}
 
 rules:
-{dns_rules}  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
-  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
-  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
-  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
-  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
-  - DOMAIN-SUFFIX,local,DIRECT
-{user_body}{ad_rule}{cn_rules}{match_rule}{tun_block}"#,
+{dns_rules}{lan_block}{user_body}{ad_rule}{cn_block}{match_rule}{tun_block}"#,
         protocol = protocol,
         port = port,
         api_port = api_port,
@@ -1264,7 +1331,9 @@ rules:
         tun_block = tun_block,
         ad_provider = ad_provider,
         ad_rule = ad_rule,
-        cn_rules = cn_rules,
+        rule_providers = rule_providers,
+        lan_block = lan_block,
+        cn_block = cn_block,
         user_body = user_body,
         match_rule = match_rule,
     )
@@ -1953,6 +2022,27 @@ fn attempt_connect(
     let exe = download_core(app)?;
     ensure_bundled_extras(app);
 
+    // 规则集落盘：配置里写的是绝对路径，必须在写配置和 `-t` 校验之前把三份
+    // provider 文件准备好。失败不阻断连接 —— 降级为「不带国内判据」，全走代理。
+    //
+    // 必须把内核的 home（`-d`）指到 app_dir：mihomo 只允许 file provider 读取
+    // home 目录内的文件（SAFE_PATHS 白名单），否则报
+    // `path is not subpath of home directory`。规则放在 `<app_dir>/rules/` 正好在内。
+    let core_home = app_dir(app).ok().map(|d| d.to_string_lossy().to_string());
+    let rules_dir = match core_home.as_deref() {
+        Some(home) => match crate::cn_direct::materialize(std::path::Path::new(home).join("rules").as_path()) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                eprintln!("[antun] 规则集落盘失败，本次不含国内直连: {e}");
+                None
+            }
+        },
+        None => {
+            eprintln!("[antun] 应用目录不可用，本次不含国内直连");
+            None
+        }
+    };
+
     // 3. 写配置
     // 控制口令：每次连接重新生成。写在配置里交给内核，同时留在进程内供
     // core_traffic / core_connections 带上，未授权请求一律被内核回 401。
@@ -1979,16 +2069,19 @@ fn attempt_connect(
         a.ad_block,
         &a.proxy_mode,
         &a.rules,
+        rules_dir.as_deref(),
         &api_secret,
     );
     let cfg_path = config_path(app)?;
     std::fs::write(&cfg_path, &cfg).map_err(|e| format!("写配置: {}", e))?;
 
     // 4. 启动前先校验配置，配置非法直接返回具体错误（避免"正在连接"卡死）
-    if let Ok(check) = proxy_free_command(&exe)
-        .args(["-t", "-f", cfg_path.to_string_lossy().as_ref()])
-        .output()
-    {
+    let mut check_cmd = proxy_free_command(&exe);
+    check_cmd.args(["-t", "-f", cfg_path.to_string_lossy().as_ref()]);
+    if let Some(h) = &core_home {
+        check_cmd.args(["-d", h.as_str()]);
+    }
+    if let Ok(check) = check_cmd.output() {
         let err_text = String::from_utf8_lossy(&check.stderr);
         if err_text.contains("failed") || err_text.contains("error") {
             let _ = std::fs::remove_file(&cfg_path);
@@ -2013,6 +2106,9 @@ fn attempt_connect(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(h) = &core_home {
+        cmd.args(["-d", h.as_str()]);
+    }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -2547,6 +2643,7 @@ mod tests {
             ad_block,
             proxy_mode,
             &[],
+            Some("C:/antun/rules"),
             "test-secret",
         );
         // 排障用：把渲染结果落盘，方便拿真实内核跑 `mihomo -t -f` 校验
@@ -2578,6 +2675,7 @@ mod tests {
             true,
             proxy_mode,
             rules,
+            Some("C:/antun/rules"),
             "test-secret",
         );
         // 排障用：拿这份产物跑 `mihomo -t -f`，确认用户规则拼进去后 YAML 仍合法
@@ -2594,7 +2692,7 @@ mod tests {
             UserRule { kind: "IP-CIDR".into(), value: "1.2.3.0/24".into(), policy: "DIRECT".into() },
         ];
         let cfg = cfg_rules(&rules, "custom");
-        let lan = cfg.find("  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve").expect("缺少内网直连");
+        let lan = cfg.find("  - RULE-SET,lan,DIRECT").expect("缺少内网直连规则集");
         let domain = cfg.find("  - DOMAIN-SUFFIX,example.com,REJECT").expect("缺少用户域名规则");
         // IP-CIDR 必须自动补 no-resolve，否则每条连接都多一次 DNS 查询
         let ip = cfg.find("  - IP-CIDR,1.2.3.0/24,DIRECT,no-resolve").expect("IP-CIDR 缺少 no-resolve");
@@ -2690,7 +2788,7 @@ mod tests {
     #[test]
     fn ad_block_off_emits_no_reject_rules() {
         let cfg = cfg_with("preset", true, "warp", false);
-        assert!(!cfg.contains("rule-providers:"), "关闭广告拦截后不应有 provider 段");
+        assert!(!cfg.contains("adblock:"), "关闭广告拦截后不应有 adblock provider");
         assert!(!cfg.contains("RULE-SET,adblock"), "关闭广告拦截后不应有 RULE-SET");
         assert!(!cfg.contains(",REJECT"), "关闭广告拦截后不应有 REJECT 规则");
     }
@@ -2716,13 +2814,17 @@ mod tests {
     #[test]
     fn bypass_mainland_emits_cn_direct_before_match() {
         let cfg = cfg_mode("preset", true, "warp", false, "proxy", false, "bypass-mainland");
-        let baidu = cfg.find("DOMAIN-SUFFIX,baidu.com,DIRECT").expect("缺少国内直连规则");
+        let ip = cfg.find("  - RULE-SET,cn-ip,DIRECT").expect("缺少国内 IP 判据");
+        let dom = cfg.find("  - RULE-SET,cn-domain,DIRECT").expect("缺少国内域名判据");
         let match_pos = cfg.find("  - MATCH,PROXY").expect("缺少 MATCH 规则");
-        assert!(baidu < match_pos, "国内直连规则必须在 MATCH 之前，否则永远命中不到");
-        assert!(cfg.contains("DOMAIN-SUFFIX,bilibili.com,DIRECT"));
-        // 半个清单都写进去会明显拖慢启动，至少确认条数在预期量级
-        let n = cfg.lines().filter(|l| l.ends_with(",DIRECT") && l.contains("DOMAIN-SUFFIX")).count();
-        assert!(n > 100, "国内直连规则只有 {n} 条，清单可能没被加载");
+        assert!(ip < dom, "IP 判据要排在域名判据之前（与 Karing 一致）");
+        assert!(dom < match_pos, "国内判据必须在 MATCH 之前，否则永远命中不到");
+        // 三份规则集都要有定义，且必须出现在规则引用之前
+        assert!(cfg.contains("  lan:\n    type: file\n    behavior: classical"), "缺少内网规则集定义");
+        assert!(cfg.contains("  cn-ip:\n    type: file\n    behavior: ipcidr"), "缺少 IP 规则集定义");
+        assert!(cfg.contains("  cn-domain:\n    type: file\n    behavior: domain"), "缺少域名规则集定义");
+        let prov = cfg.find("rule-providers:").expect("缺少 rule-providers 段");
+        assert!(prov < ip, "provider 定义必须在 rules 之前");
     }
 
     #[test]
@@ -2731,13 +2833,17 @@ mod tests {
         // 否则「直连」只是省了传输，DNS 仍绕隧道（拿到的还是境外 CDN 节点）
         let cfg = cfg_mode("preset", true, "warp", false, "proxy", false, "bypass-mainland");
         assert!(cfg.contains("  nameserver-policy:\n"), "缺少国内域名解析策略");
-        assert!(cfg.contains("\"+.baidu.com\": [223.5.5.5, 119.29.29.29]"));
+        // 11 万条域名逐条铺 policy 会让 dns 段涨到 4 MB，改为引用规则集（一份清单两用）
+        assert!(
+            cfg.contains("\"rule-set:cn-domain\": [223.5.5.5, 119.29.29.29]"),
+            "DNS 应按规则集分流"
+        );
         assert!(cfg.contains("  - IP-CIDR,223.5.5.5/32,DIRECT,no-resolve"));
         assert!(cfg.contains("  - IP-CIDR,119.29.29.29/32,DIRECT,no-resolve"));
-        // policy 必须在国内直连规则之前就出现（dns 段在 rules 段之前）
+        // policy 引用的规则集必须先定义好（dns 段在 rule-providers 之后）
+        let prov = cfg.find("rule-providers:").unwrap();
         let pol = cfg.find("nameserver-policy").unwrap();
-        let rule = cfg.find("DOMAIN-SUFFIX,baidu.com,DIRECT").unwrap();
-        assert!(pol < rule);
+        assert!(prov < pol, "nameserver-policy 引用规则集，必须排在定义之后");
     }
 
     #[test]
@@ -2755,8 +2861,8 @@ mod tests {
         let cfg = cfg_mode("off", true, "warp", false, "proxy", false, "bypass-mainland");
         assert!(!cfg.contains("nameserver-policy"));
         assert!(!cfg.contains("223.5.5.5"));
-        // 但域名直连规则仍要在
-        assert!(cfg.contains("DOMAIN-SUFFIX,baidu.com,DIRECT"));
+        // 但域名判据仍要在
+        assert!(cfg.contains("  - RULE-SET,cn-domain,DIRECT"));
     }
 
     #[test]
@@ -2764,8 +2870,8 @@ mod tests {
         for mode in ["custom", "global"] {
             let cfg = cfg_mode("preset", true, "warp", false, "proxy", false, mode);
             assert!(
-                !cfg.contains("DOMAIN-SUFFIX,baidu.com,DIRECT"),
-                "{mode} 模式不该带国内直连规则"
+                !cfg.contains("RULE-SET,cn-domain") && !cfg.contains("RULE-SET,cn-ip"),
+                "{mode} 模式不该带国内判据"
             );
             assert!(cfg.contains("  - MATCH,PROXY"));
         }
@@ -2776,8 +2882,8 @@ mod tests {
         // 广告命中要能先被拦掉：REJECT 段必须在国内直连段之前
         let cfg = cfg_mode("preset", true, "warp", false, "proxy", true, "bypass-mainland");
         let ad = cfg.find("  - RULE-SET,adblock,REJECT").expect("缺少广告规则");
-        let cn = cfg.find("DOMAIN-SUFFIX,baidu.com,DIRECT").expect("缺少国内直连规则");
-        assert!(ad < cn, "广告拦截规则要排在国内直连之前");
+        let cn = cfg.find("  - RULE-SET,cn-ip,DIRECT").expect("缺少国内判据");
+        assert!(ad < cn, "广告拦截规则要排在国内判据之前");
     }
 
     /// 联网用例（默认忽略）：验证「同目标两次采样 / 跨目标分流」的判定真的能跑通。

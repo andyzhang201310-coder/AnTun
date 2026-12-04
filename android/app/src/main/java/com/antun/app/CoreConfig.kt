@@ -75,6 +75,10 @@ object CoreConfig {
      *   只有 proxyMode = bypass-mainland 时才拼进配置。
      * @param cnDomains 同一份清单的裸域名，用来生成 DNS 的 `nameserver-policy`。
      *   只传规则不传它，国内站点会「连接直连、解析却绕隧道」，拿到境外 CDN 节点。
+     *   **仅在 rulesDir 为 null（规则集不可用）时才会用到。**
+     * @param rulesDir 规则集目录（`CnDirect.materialize` 落盘后返回）。非空时规则段
+     *   只输出 `RULE-SET` 引用、DNS 用 `rule-set:` 引用，不再内联 11 万条域名。
+     *   必须在内核 home 目录内，否则 mihomo 会拒绝加载（SAFE_PATHS）。
      * @param tunFd TUN 的文件描述符；传负数表示「只起代理、不建 TUN」，
      *   用于连接前的出口预检（节点不通时连隧道都不该建，见 CoreVpnService.startCore）。
      */
@@ -85,6 +89,7 @@ object CoreConfig {
         adProvider: String = "",
         cnRules: String = "",
         cnDomains: List<String> = emptyList(),
+        rulesDir: String? = null,
     ): String {
         val protocol = req.optString("protocol", "wg").lowercase()
         if (protocol != "wg" && protocol != "awg") {
@@ -127,6 +132,7 @@ object CoreConfig {
             guard = net.optBoolean("dnsGuard", true),
             ipv6 = ipv6,
             cnDomains = if (cnDirect) cnDomains else emptyList(),
+            cnRuleSet = cnDirect && rulesDir != null,
         )
 
         return buildString {
@@ -151,6 +157,27 @@ object CoreConfig {
                 append(adProvider)
                 appendLine()
             }
+            // 国内分流规则集：同样必须在 rules 之前。lan 恒启用 —— TUN 会把 0.0.0.0/0
+            // 全接管，不放行的话路由器管理页、NAS、投屏全被 MATCH 带走。
+            if (rulesDir != null) {
+                appendLine("rule-providers:")
+                appendLine("  lan:")
+                appendLine("    type: file")
+                appendLine("    behavior: classical")
+                appendLine("    format: yaml")
+                appendLine("    path: '$rulesDir/lan.yaml'")
+                appendLine("  cn-ip:")
+                appendLine("    type: file")
+                appendLine("    behavior: ipcidr")
+                appendLine("    format: yaml")
+                appendLine("    path: '$rulesDir/cn-ip.yaml'")
+                appendLine("  cn-domain:")
+                appendLine("    type: file")
+                appendLine("    behavior: domain")
+                appendLine("    format: yaml")
+                appendLine("    path: '$rulesDir/cn-domain.yaml'")
+                appendLine()
+            }
             appendLine("proxies:")
             // 节点作为 WARP 的前置时排在前面：dialer-proxy 允许前向引用，但把被依赖的放前面更好读
             if (front != null && !nodeExit) {
@@ -171,21 +198,32 @@ object CoreConfig {
             // 内网直连：与桌面 render_config 完全一致。TUN 会把 0.0.0.0/0 全接管，
             // 这里不放行的话，路由器管理页、NAS、打印机、投屏全部会被 MATCH 吃掉
             // 绕到境外出口 —— 表现为「连上 VPN 后局域网设备全失联」。
-            appendLine("  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve")
-            appendLine("  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve")
-            appendLine("  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve")
-            appendLine("  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve")
-            appendLine("  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve")
-            appendLine("  - DOMAIN-SUFFIX,local,DIRECT")
+            if (rulesDir != null) {
+                appendLine("  - RULE-SET,lan,DIRECT")
+            } else {
+                // 规则集不可用时的回落：硬编码同一批内网段
+                appendLine("  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve")
+                appendLine("  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve")
+                appendLine("  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve")
+                appendLine("  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve")
+                appendLine("  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve")
+                appendLine("  - DOMAIN-SUFFIX,local,DIRECT")
+            }
             // 用户自定义规则：内网直连之后、广告之前（显式配置优先于内置默认行为）
             if (userBody.isNotEmpty()) append(userBody)
             // 广告/追踪域名在 MATCH 之前判 REJECT：顺序不能反，否则会被 MATCH 全吃掉。
             // provider 已在上面定义，这里只引用一次，不再逐条铺 DOMAIN-SUFFIX。
             if (adProvider.isNotEmpty()) append(AdBlock.RULE_LINE)
-            // 国内直连：内置域名清单直接出局（清单与桌面端同一份）。
-            // 放在广告规则之后 —— 广告命中要能先被拦掉；两者都必须在 MATCH 之前。
-            if (cnDirect && cnRules.isNotEmpty()) {
-                append(cnRules)
+            // 国内直连：IP 段在前、域名在后（与 Karing 一致）。IP 段不带 no-resolve，
+            // 允许对域名做一次真实解析 —— 清单外的长尾国内站靠这一步被判成直连。
+            if (cnDirect) {
+                when {
+                    rulesDir != null -> {
+                        appendLine("  - RULE-SET,cn-ip,DIRECT")
+                        appendLine("  - RULE-SET,cn-domain,DIRECT")
+                    }
+                    cnRules.isNotEmpty() -> append(cnRules)
+                }
             }
             // 国内解析器本身必须直连：respect-rules 下若不放行，查询会命中 MATCH
             // 绕进隧道，等于换了 DNS 却仍在境外解析（还多一跳）。
@@ -266,6 +304,7 @@ object CoreConfig {
         guard: Boolean,
         ipv6: Boolean,
         cnDomains: List<String>,
+        cnRuleSet: Boolean = false,
     ): String {
         if (mode == "off") return ""
         val servers = if (mode == "custom") {
@@ -299,7 +338,12 @@ object CoreConfig {
             // 国内域名用国内解析器：nameserver 里只有国外 DoH，respect-rules 又会把
             // 它钉在隧道上，于是「直连的站」仍要绕代理解析、拿到的还是境外 CDN 节点。
             // nameserver-policy 优先于 nameserver，境外域名不受影响。
-            if (cnDomains.isNotEmpty()) {
+            if (cnRuleSet) {
+                // 一份清单同时驱动路由与 DNS：11 万条逐条铺 policy 会让 dns 段涨到
+                // 4 MB 以上，改为引用上面 rule-providers 里的 cn-domain，一行顶全部。
+                appendLine("  nameserver-policy:")
+                appendLine("    \"rule-set:cn-domain\": [${CN_DNS[0]}, ${CN_DNS[1]}]")
+            } else if (cnDomains.isNotEmpty()) {
                 appendLine("  nameserver-policy:")
                 appendLine("    # 国内域名 → 国内解析器（直连，见 rules 里的 IP-CIDR 段）")
                 for (d in cnDomains) {

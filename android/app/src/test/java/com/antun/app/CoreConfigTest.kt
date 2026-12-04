@@ -216,4 +216,49 @@ class CoreConfigTest {
             assertTrue(e.message!!.contains("Psiphon"))
         }
     }
+
+    @Test
+    fun `规则集模式只输出引用不再内联清单`() {
+        val r = req()
+        r.getJSONObject("net").put("proxyMode", "bypass-mainland")
+        val dir = "/data/user/0/com.antun.app/files/antun/rules"
+        val yaml = CoreConfig.render(r, 42, "s", rulesDir = dir)
+
+        // 三份 provider 定义齐全，且路径是绝对路径（内核按 -d 之外的白名单校验）
+        assertTrue("缺 lan provider", yaml.contains("  lan:\n    type: file\n    behavior: classical"))
+        assertTrue("缺 IP 规则集", yaml.contains("  cn-ip:\n    type: file\n    behavior: ipcidr"))
+        assertTrue("缺域名规则集", yaml.contains("  cn-domain:\n    type: file\n    behavior: domain"))
+        assertTrue("路径必须是绝对路径", yaml.contains("path: '$dir/cn-domain.yaml'"))
+
+        // 引用顺序：内网 → IP 判据 → 域名判据 → MATCH
+        val lan = yaml.indexOf("  - RULE-SET,lan,DIRECT")
+        val ip = yaml.indexOf("  - RULE-SET,cn-ip,DIRECT")
+        val dom = yaml.indexOf("  - RULE-SET,cn-domain,DIRECT")
+        val match = yaml.indexOf("  - MATCH,PROXY")
+        assertTrue("缺内网引用", lan >= 0)
+        assertTrue("IP 判据要排在域名判据之前", ip in 1 until dom)
+        assertTrue("国内判据必须在 MATCH 之前", dom < match)
+
+        // 不再内联：11 万条逐条拼进 rules 会让配置涨到 2 MB
+        assertTrue("不该再内联网段", !yaml.contains("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"))
+        // DNS 用一条 rule-set 引用顶掉逐条 policy
+        assertTrue("DNS 应引用规则集", yaml.contains("\"rule-set:cn-domain\": [223.5.5.5, 119.29.29.29]"))
+        assertTrue("不该逐条铺 policy", !yaml.contains("\"+.baidu.com\""))
+        File("build/antun-test-config-ruleset.yaml").apply { parentFile?.mkdirs() }.writeText(yaml)
+
+        // custom 模式：规则集定义仍在（内网直连与模式无关），但不带国内判据
+        val plain = CoreConfig.render(req(), 42, "s", rulesDir = dir)
+        assertTrue("内网直连应恒启用", plain.contains("  - RULE-SET,lan,DIRECT"))
+        assertTrue("custom 不该带国内判据", !plain.contains("RULE-SET,cn-"))
+    }
+
+    @Test
+    fun `规则集缺失时回落硬编码内网段且不带国内判据`() {
+        val r = req()
+        r.getJSONObject("net").put("proxyMode", "bypass-mainland")
+        val yaml = CoreConfig.render(r, 42, "s") // rulesDir = null
+        assertTrue("应回落到硬编码内网段", yaml.contains("  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"))
+        assertTrue("没有规则集就不该有 RULE-SET 引用", !yaml.contains("RULE-SET,cn-"))
+        assertTrue("应仍有 MATCH 兜底", yaml.contains("  - MATCH,PROXY"))
+    }
 }
