@@ -68,7 +68,8 @@ object CoreConfig {
     }
 
     /**
-     * @param adProvider 广告拦截的 inline rule-provider 段（`AdBlock.provider(context)` 的产物）。
+     * @param adProvider 广告拦截的 inline rule-provider **条目**（`AdBlock.providerEntries(context)`
+     *   的产物，不含 `rule-providers:` 头 —— 头由本函数与国内规则集合并输出一次）。
      *   由调用方注入而不是在这里读 assets：本对象是不带 Context 的纯渲染器，
      *   预检（preflight）与真正连接用的是同一份规则，避免两处口径不同。
      * @param cnRules 国内直连规则行（`CnDirect.rules(context)` 的产物），
@@ -152,30 +153,32 @@ object CoreConfig {
             appendLine("find-process-mode: always")
             appendLine("secret: \"$apiSecret\"")
             appendLine()
-            // 广告拦截：inline rule-provider 定义在 rules 之前；rules 里只留一条 RULE-SET。
-            if (adProvider.isNotEmpty()) {
-                append(adProvider)
-                appendLine()
-            }
-            // 国内分流规则集：同样必须在 rules 之前。lan 恒启用 —— TUN 会把 0.0.0.0/0
-            // 全接管，不放行的话路由器管理页、NAS、投屏全被 MATCH 带走。
-            if (rulesDir != null) {
+            // 广告（inline）+ 国内分流（file）共用**一个** `rule-providers:` 头。
+            // YAML 顶层键只能出现一次，各写一份就得到重复键，内核启动直接失败
+            // （mapping key "rule-providers" already defined）—— 1.9.36 的实际故障：
+            // 点连接报「预检内核启动失败」，配置根本没被加载。
+            // 两组都必须在 rules 之前；lan 恒启用 —— TUN 会把 0.0.0.0/0 全接管，
+            // 不放行的话路由器管理页、NAS、投屏全被 MATCH 带走。
+            if (adProvider.isNotEmpty() || rulesDir != null) {
                 appendLine("rule-providers:")
-                appendLine("  lan:")
-                appendLine("    type: file")
-                appendLine("    behavior: classical")
-                appendLine("    format: yaml")
-                appendLine("    path: '$rulesDir/lan.yaml'")
-                appendLine("  cn-ip:")
-                appendLine("    type: file")
-                appendLine("    behavior: ipcidr")
-                appendLine("    format: yaml")
-                appendLine("    path: '$rulesDir/cn-ip.yaml'")
-                appendLine("  cn-domain:")
-                appendLine("    type: file")
-                appendLine("    behavior: domain")
-                appendLine("    format: yaml")
-                appendLine("    path: '$rulesDir/cn-domain.yaml'")
+                append(adProvider)
+                if (rulesDir != null) {
+                    appendLine("  lan:")
+                    appendLine("    type: file")
+                    appendLine("    behavior: classical")
+                    appendLine("    format: yaml")
+                    appendLine("    path: '$rulesDir/lan.yaml'")
+                    appendLine("  cn-ip:")
+                    appendLine("    type: file")
+                    appendLine("    behavior: ipcidr")
+                    appendLine("    format: yaml")
+                    appendLine("    path: '$rulesDir/cn-ip.yaml'")
+                    appendLine("  cn-domain:")
+                    appendLine("    type: file")
+                    appendLine("    behavior: domain")
+                    appendLine("    format: yaml")
+                    appendLine("    path: '$rulesDir/cn-domain.yaml'")
+                }
                 appendLine()
             }
             appendLine("proxies:")

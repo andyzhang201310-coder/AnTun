@@ -1211,8 +1211,11 @@ fn render_config(
     // 广告拦截：inline rule-provider + 一条 RULE-SET，放在 MATCH 之前，
     // 与分流模式无关（proxy / tun 都生效）。清单在 adblock.rs，仍随包内置，
     // 不依赖远程规则集；只是不再把上百条 DOMAIN-SUFFIX 逐条铺进 rules。
-    let ad_provider = if ad_block {
-        crate::adblock::provider()
+    //
+    // 这里只拿**条目**，不带 `rule-providers:` 头 —— 头统一在下面和国内规则集
+    // 拼成一段输出，否则同一个键会出现两次，内核拒绝启动。
+    let ad_entries = if ad_block {
+        crate::adblock::provider_entries()
     } else {
         String::new()
     };
@@ -1236,8 +1239,7 @@ fn render_config(
     let (rule_providers, lan_block, cn_block) = match rules_dir {
         Some(dir) => (
             format!(
-"rule-providers:
-  lan:
+"  lan:
     type: file
     behavior: classical
     format: yaml
@@ -1277,6 +1279,14 @@ fn render_config(
         ),
     };
 
+    // 一个 `rule-providers:` 头顶两组条目：广告（inline）+ 国内分流（file）。
+    // YAML 顶层键只能出现一次，各写一份会得到重复键，内核启动直接失败。
+    let providers_block = if ad_entries.is_empty() && rule_providers.is_empty() {
+        String::new()
+    } else {
+        format!("rule-providers:\n{ad_entries}{rule_providers}")
+    };
+
     // 用户自定义规则：只认 custom 模式。bypass-mainland / global 由本函数按模式
     // 注入固定规则，这时再插用户规则会和模式语义打架（切了全局却被旧规则截走）。
     // 位置在内网直连之后、广告之前：用户显式写的优先于内置默认行为，
@@ -1306,7 +1316,7 @@ unified-delay: true
 # 连接拿不到 PID）。always 只多一次本地 socket 归属查询，开销可忽略。
 find-process-mode: always
 
-{ad_provider}{rule_providers}{dns_block}
+{providers_block}{dns_block}
 proxies:
 {proxies}
 proxy-groups:
@@ -1329,9 +1339,8 @@ rules:
         outbound = outbound,
         allow_lan_str = allow_lan_str,
         tun_block = tun_block,
-        ad_provider = ad_provider,
+        providers_block = providers_block,
         ad_rule = ad_rule,
-        rule_providers = rule_providers,
         lan_block = lan_block,
         cn_block = cn_block,
         user_body = user_body,
@@ -2825,6 +2834,36 @@ mod tests {
         assert!(cfg.contains("  cn-domain:\n    type: file\n    behavior: domain"), "缺少域名规则集定义");
         let prov = cfg.find("rule-providers:").expect("缺少 rule-providers 段");
         assert!(prov < ip, "provider 定义必须在 rules 之前");
+        // 本用例 ad_block=false，此时也必须有且只有一个头
+        assert_eq!(
+            cfg.lines().filter(|l| l.trim_end() == "rule-providers:").count(),
+            1,
+            "没有广告时也必须且只能有一个头"
+        );
+    }
+
+    #[test]
+    fn adblock_and_cn_providers_share_one_header() {
+        // ad_block=true 时，广告 inline provider 与国内三份 file provider 必须挂在
+        // 同一个 `rule-providers:` 头下面。各写一份会得到重复顶层键，内核报
+        // `mapping key "rule-providers" already defined` 直接拒绝启动 —— 1.9.36
+        // 在真机上的表现就是「点连接立刻失败，预检内核启动失败」。
+        let cfg = cfg_mode("preset", true, "warp", false, "proxy", true, "bypass-mainland");
+        assert!(
+            cfg.contains("  adblock:\n    type: inline"),
+            "广告 provider 条目不能丢"
+        );
+        assert!(cfg.contains("  cn-domain:\n    type: file"), "国内规则集不能丢");
+        let heads = cfg
+            .lines()
+            .filter(|l| l.trim_end() == "rule-providers:")
+            .count();
+        assert_eq!(heads, 1, "rule-providers 顶层键必须只出现一次，实际 {heads} 次");
+        // 广告条目要排在国内规则集之前，且都落在 rules 之前
+        let ad = cfg.find("  adblock:\n    type: inline").unwrap();
+        let cn = cfg.find("  cn-ip:\n    type: file").unwrap();
+        let rules = cfg.find("\nrules:\n").unwrap();
+        assert!(ad < cn && cn < rules, "provider 定义顺序错乱");
     }
 
     #[test]

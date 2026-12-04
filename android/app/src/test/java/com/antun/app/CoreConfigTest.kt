@@ -61,8 +61,8 @@ class CoreConfigTest {
 
     @Test
     fun `广告拦截输出 inline rule-provider 与单条 RULE-SET`() {
+        // provider 参数只带**条目**，`rule-providers:` 头由 CoreConfig 统一输出
         val provider = """
-            |rule-providers:
             |  adblock:
             |    type: inline
             |    behavior: domain
@@ -79,6 +79,11 @@ class CoreConfigTest {
         assertTrue("缺少 RULE-SET", rulePos > payloadPos)
         assertTrue("RULE-SET 必须在 MATCH 之前", rulePos < matchPos)
         assertTrue("不应再逐条铺 DOMAIN-SUFFIX", !yaml.contains("DOMAIN-SUFFIX,doubleclick.net,REJECT"))
+        assertEquals(
+            "rule-providers 顶层键只能有一个",
+            1,
+            Regex("(?m)^rule-providers:$").findAll(yaml).count(),
+        )
         File("build/antun-test-config-adblock.yaml").apply { parentFile?.mkdirs() }.writeText(yaml)
     }
 
@@ -96,7 +101,7 @@ class CoreConfigTest {
                 .put(JSONObject().put("type", "DOMAIN-SUFFIX").put("value", "bad2.com").put("policy", "PROXY")),
         )
         // 非空 provider 才会输出 RULE-SET 行，用来断言「用户规则在广告之前」
-        val yaml = CoreConfig.render(r, 42, "s", "rule-providers:\n  adblock:\n    type: inline\n")
+        val yaml = CoreConfig.render(r, 42, "s", "  adblock:\n    type: inline\n")
         val lan = yaml.indexOf("  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve")
         val domain = yaml.indexOf("  - DOMAIN-SUFFIX,example.com,REJECT")
         val ip = yaml.indexOf("  - IP-CIDR,1.2.3.0/24,DIRECT,no-resolve")
@@ -215,6 +220,30 @@ class CoreConfigTest {
         } catch (e: CoreConfig.Unsupported) {
             assertTrue(e.message!!.contains("Psiphon"))
         }
+    }
+
+    @Test
+    fun `广告与国内规则集共用同一个 rule-providers 头`() {
+        // 回归：1.9.36 安卓端两段各自输出 `rule-providers:`，YAML 出现重复顶层键，
+        // 内核报 `mapping key "rule-providers" already defined` 直接拒绝启动，
+        // 表现为「点连接立刻失败：预检内核启动失败」。
+        val r = req()
+        r.getJSONObject("net").put("proxyMode", "bypass-mainland")
+        val dir = "/data/user/0/com.antun.app/files/antun/rules"
+        val ad = "  adblock:\n    type: inline\n    behavior: domain\n    payload:\n      - doubleclick.net\n"
+        val yaml = CoreConfig.render(r, 42, "s", ad, rulesDir = dir)
+
+        assertEquals(
+            "rule-providers 顶层键只能出现一次",
+            1,
+            Regex("(?m)^rule-providers:$").findAll(yaml).count(),
+        )
+        assertTrue("广告条目不能丢", yaml.contains("  adblock:\n    type: inline"))
+        assertTrue("国内规则集不能丢", yaml.contains("  cn-domain:\n    type: file"))
+        val adPos = yaml.indexOf("  adblock:")
+        val cnPos = yaml.indexOf("  cn-ip:")
+        assertTrue("广告要排在国内规则集之前", adPos >= 1 && adPos < cnPos)
+        File("build/antun-test-config-adcn.yaml").apply { parentFile?.mkdirs() }.writeText(yaml)
     }
 
     @Test

@@ -36,14 +36,17 @@ pub fn domains() -> Vec<&'static str> {
     v
 }
 
-/// 渲染成 mihomo 的 inline rule-provider（顶层 `rule-providers:` 段，直接拼进配置）。
+/// 渲染成 mihomo 的 inline rule-provider **条目**，不含 `rule-providers:` 头。
+///
+/// 头必须由调用方统一输出**一次**：配置里除广告外还有国内分流的三份 file
+/// provider，如果各自带 `rule-providers:` 头，YAML 里就会出现重复的顶层键，
+/// 内核直接拒绝启动 —— `mapping key "rule-providers" already defined`，
+/// 表现为「点连接立刻失败」。这个坑在 1.9.36 踩过一次，别再让 provider 自己带头。
 ///
 /// 用 `behavior: domain`：payload 里写裸域名，内核按 domain / 子域匹配，
 /// 与原来的 `DOMAIN-SUFFIX` 语义一致，但规则表只保留一条 RULE-SET。
-pub fn provider() -> String {
-    let mut s = String::from(
-        "rule-providers:\n  adblock:\n    type: inline\n    behavior: domain\n    payload:\n",
-    );
+pub fn provider_entries() -> String {
+    let mut s = String::from("  adblock:\n    type: inline\n    behavior: domain\n    payload:\n");
     for d in domains() {
         s.push_str(&format!("      - {}\n", d));
     }
@@ -98,10 +101,13 @@ mod tests {
 
     #[test]
     fn provider_is_valid_inline_rule_provider() {
-        let p = provider();
-        assert!(p.starts_with(
-            "rule-providers:\n  adblock:\n    type: inline\n    behavior: domain\n    payload:\n"
-        ));
+        let p = provider_entries();
+        assert!(p.starts_with("  adblock:\n    type: inline\n    behavior: domain\n    payload:\n"));
+        // 条目里绝不能带顶层键头：外面还有国内三份 file provider，重复键会让内核起不来
+        assert!(
+            !p.contains("rule-providers:"),
+            "provider 条目不能自带 rule-providers 头"
+        );
         assert_eq!(
             p.lines().filter(|l| l.starts_with("      - ")).count(),
             domains().len()

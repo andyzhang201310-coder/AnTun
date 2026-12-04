@@ -110,9 +110,10 @@ class CoreVpnService : VpnService() {
         if (v4.isEmpty()) throw IllegalArgumentException("WARP 凭证缺少 IPv4 地址")
 
         // 广告拦截：前端开关随 net.adBlock 一起传下来，与桌面端同一份清单；
-        // 渲染成 inline rule-provider，rules 只引用一次 RULE-SET。
+        // 渲染成 inline rule-provider 的**条目**（不含 `rule-providers:` 头，
+        // 头由 CoreConfig 与国内规则集合并输出一次），rules 只引用一次 RULE-SET。
         val adProvider = if (req.optJSONObject("net")?.optBoolean("adBlock", false) == true) {
-            AdBlock.provider(this)
+            AdBlock.providerEntries(this)
         } else {
             ""
         }

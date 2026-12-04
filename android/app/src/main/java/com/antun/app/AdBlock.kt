@@ -33,14 +33,18 @@ object AdBlock {
     }
 
     /**
-     * 渲染成 mihomo 的 inline rule-provider（顶层 `rule-providers:` 段）。
+     * 渲染成 mihomo 的 inline rule-provider **条目**，不含 `rule-providers:` 头。
+     *
+     * 头由 CoreConfig 统一输出一次：配置里还有国内分流的三份 file provider，
+     * 各自带头会得到重复的顶层键，内核直接拒绝启动
+     * （`mapping key "rule-providers" already defined`），表现为点连接立刻失败。
      *
      * `behavior: domain` 按 domain / 子域匹配，与原来的 DOMAIN-SUFFIX 语义一致；
      * payload 直接内联，内核启动时不需要额外读文件或联网。
      */
-    fun provider(context: Context): String {
+    fun providerEntries(context: Context): String {
         val sb = StringBuilder(
-            "rule-providers:\n  adblock:\n    type: inline\n    behavior: domain\n    payload:\n",
+            "  adblock:\n    type: inline\n    behavior: domain\n    payload:\n",
         )
         for (d in domains(context)) {
             sb.append("      - ").append(d).append('\n')
