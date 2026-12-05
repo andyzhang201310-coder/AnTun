@@ -210,7 +210,11 @@ async function engineConnect(optsOverride?: Partial<ConnectOptions>): Promise<bo
         useStore.getState().setConn({ ...state, connecting: false, upRate: 0, downRate: 0 })
         // 记下「这个端点实际落到了哪个机房」：anycast 出口无法指定，
         // 唯一能手动干预的办法就是换端点，所以要把实测结果沉淀下来。
-        if (state.endpoint && (state.country || state.colo)) {
+        //
+        // 必须在拿到真实归属之后才记：安卓端连接回报里不再带出口信息
+        // （改由后台 antun-exit-info 补），此时 colo 只是兜底的 'WARP' 占位，
+        // 记进去会污染这张学习表；那一段由下面的 exit-info 处理器负责记。
+        if (state.endpoint && state.country) {
           useStore.getState().recordColo({
             id: `${state.endpoint.host}:${state.endpoint.port}`,
             host: state.endpoint.host,

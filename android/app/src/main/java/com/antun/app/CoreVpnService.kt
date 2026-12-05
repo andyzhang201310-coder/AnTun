@@ -97,6 +97,9 @@ class CoreVpnService : VpnService() {
         if (!NativeCore.available) {
             throw IllegalStateException("核心库 libclash.so 未加载")
         }
+        // 连接耗时打点：内核启动实测只要 30ms，剩下的时间花在哪必须用真机日志说话，
+        // 否则只能靠猜（曾经误判成「规则集太重」而白改了一轮）。
+        val t0 = System.currentTimeMillis()
         val req = JSONObject(reqJson)
         val cred = req.optJSONObject("cred") ?: throw IllegalArgumentException("缺少 WARP 凭证")
         val apiPort = req.optInt("apiPort", 9090)
@@ -122,6 +125,7 @@ class CoreVpnService : VpnService() {
         // 避免白弹一次授权、白建一条隧道。这里跑完整渲染（含用户规则），
         // 只是不加载 file 规则集（未落盘）；真正起内核的预检才用最小配置。
         CoreConfig.render(req, 1, "preflight", adProvider)
+        Log.i(TAG, "timing: preflight render done ${System.currentTimeMillis() - t0}ms")
 
         // 端点探测会临时占用同一个内核（换成 N 条 WireGuard 出站的配置）。
         // 用户扫着端点又点连接时，必须先把它收掉，否则两套配置互相顶、连接会莫名失败。
@@ -155,6 +159,7 @@ class CoreVpnService : VpnService() {
         // B 方案先落**空占位**（每份只有 `payload:` 9 字节），内核秒起；
         // 隧道通后再在后台写真实清单并 PUT /providers/rules/{name} 热加载。
         val rulesDir = materializeRules(empty = FAST_CONNECT)
+        Log.i(TAG, "timing: rules materialized ${System.currentTimeMillis() - t0}ms")
 
         val builder = Builder()
             .setSession("AnTun")
@@ -227,34 +232,105 @@ class CoreVpnService : VpnService() {
         if (underlay <= 0) {
             throw IllegalStateException("系统撤掉了底层网络（电视把以太网标成了未连接），已停止连接")
         }
-        val probe = traceThroughTunnel()
+        val latency = waitOnline(apiPort, apiSecret, timeoutMs)
+        val connectedAt = System.currentTimeMillis()
+        Log.i(TAG, "timing: online probe done ${connectedAt - t0}ms (latency=${latency}ms)")
         report(
             JSONObject().apply {
                 put("ok", true)
-                put("exitIp", probe.ip)
-                put("country", probe.country)
+                // 出口 IP / 国家 / 机房不在这里给：它们是展示信息，改由 enrichExit 后台补。
+                // 界面在这一段（实测 1-3 秒）显示「识别中…」，比让用户干等整轮探测好得多。
+                put("exitIp", "")
+                put("country", "")
                 put("city", "")
-                put("colo", probe.colo)
-                put("latency", probe.latency)
+                put("colo", "")
+                put("latency", latency)
                 put("error", "")
+                // 出口事件要靠它和这次连接配对（前端时间戳差 2 秒以上就当旧数据丢掉）
+                put("connectedAtMs", connectedAt)
                 put("endpointHost", cred.optString("endpointHost"))
                 put("endpointPort", cred.optInt("endpointPort", 2408))
                 put("session", req.optString("protocol", "wg").uppercase() + " · WARP")
             },
         )
-        // B 方案：连接已成功上报（用户已经拿到「已连接」），此时才在后台把
-        // 11 万条规则写盘并热加载。这一段不占连接耗时；热加载期间少量连接可能
-        // 暂时按 MATCH,PROXY 走，量级是毫秒，用户感知不到。
+        Log.i(TAG, "timing: connected reported at ${System.currentTimeMillis() - t0}ms")
+        // 出口详情走后台，不占连接耗时；与桌面端 `enrich_exit_info` 同一形态
+        enrichExit(connectedAt)
         if (FAST_CONNECT && rulesDir != null) lazyLoadRules(apiPort)
 
-        // 连上之后把通知文案换成真实出口：TV 上用户没有状态栏可看，常驻通知就是唯一的状态指示
-        notifyText(
-            buildString {
-                append(getString(R.string.notifConnected))
-                if (probe.ip.isNotEmpty()) append(" · ").append(probe.ip)
-                if (probe.colo.isNotEmpty()) append(" · ").append(probe.colo)
-            },
-        )
+        // 先把通知切成「已连接」，出口 IP / 机房等后台采样回来再补一次：
+        // TV 上没有状态栏可看，这条常驻通知就是唯一的状态指示。
+        notifyText(getString(R.string.notifConnected))
+    }
+
+    /**
+     * 连接成立后补出口详情，两段上报（与桌面端 `enrich_exit_info` 同形）。
+     *
+     * 第一段只发一次普通 HTTP 请求拿「IP + 归属」，隧道刚通就能用（几百毫秒）；
+     * 第二段才走 Cloudflare trace 拿边缘机房与时延。两段都经
+     * [AnTunBridge.emitEvent] 推给前端，前端按 `antun-exit-info` 合并 ——
+     * 时间戳对不上会丢弃，不会把上一次连接的结果贴到这次上。
+     */
+    private fun enrichExit(connectedAtMs: Long) {
+        Thread({
+            // 第一段：ip-api 一次往返拿到 IP / 国家 / 城市 / ASN（http，省掉 TLS 握手）
+            val quick = runCatching { sampleSelfLoc() }.getOrNull()
+                // ip-api 偶发限流/拦截，退回纯回显源：至少先把 IP 填上
+                ?: runCatching { sampleIpEcho() }.getOrNull()
+            if (quick != null) {
+                AnTunBridge.emitEvent(
+                    "exit-info",
+                    JSONObject().apply {
+                        put("connectedAtMs", connectedAtMs)
+                        put("exitIp", quick.ip)
+                        put("country", quick.country)
+                        put("city", quick.city)
+                        put("isp", quick.isp)
+                    },
+                )
+                notifyText(
+                    buildString {
+                        append(getString(R.string.notifConnected))
+                        if (quick.ip.isNotEmpty()) append(" · ").append(quick.ip)
+                    },
+                )
+            }
+
+            // 第二段：trace 补机房与时延。隧道刚建好时这条路可能还没通，
+            // 失败就保持第一段的结果，不拿空值覆盖。
+            val trace = runCatching { traceThroughTunnel() }.getOrNull() ?: return@Thread
+            // 两段采样到的 IP 不一致 = 这个出口在轮换（订阅节点常见）。
+            // 此时边缘机房代码只是其中一次采样的结果，和真实落地不在一处，
+            // 留着会误导（US·LAX 配香港落地就是桌面端踩过的坑），一并清掉。
+            val rotating = quick != null && quick.ip.isNotEmpty() && trace.ip.isNotEmpty() && quick.ip != trace.ip
+            Log.i(
+                TAG,
+                "exit info: ip=${trace.ip} country=${trace.country} colo=${if (rotating) "" else trace.colo} " +
+                    "rotating=$rotating first=${quick?.ip ?: "-"} latency=${trace.latency}ms",
+            )
+            AnTunBridge.emitEvent(
+                "exit-info",
+                JSONObject().apply {
+                    put("connectedAtMs", connectedAtMs)
+                    put("exitIp", trace.ip)
+                    put("country", trace.country)
+                    put("city", "")
+                    put("colo", if (rotating) "" else trace.colo)
+                    // 安卓端只做两段单点采样，无法判定「分流」（不同站点看到的出口不同），
+                    // 如实报 false；轮换由上面两个采样的差异判出来。
+                    put("rotating", rotating)
+                    put("split", false)
+                    put("latency", trace.latency)
+                },
+            )
+            notifyText(
+                buildString {
+                    append(getString(R.string.notifConnected))
+                    if (trace.ip.isNotEmpty()) append(" · ").append(trace.ip)
+                    if (trace.colo.isNotEmpty()) append(" · ").append(trace.colo)
+                },
+            )
+        }, "antun-exit").start()
     }
 
     /**
@@ -283,32 +359,50 @@ class CoreVpnService : VpnService() {
         }, "antun-lazy-rules").start()
     }
 
-    /** 轮询 /version，确认 mihomo 的 REST 控制口真的活了 */    private fun awaitController(port: Int, timeoutMs: Long, apiSecret: String): Boolean {
+    /** 单次 /version 探测：控制口活着才算活（不带口令会拿到 401，那不算） */
+    private fun restReady(port: Int, apiSecret: String): Boolean = try {
+        val conn = URL("http://127.0.0.1:$port/version").openConnection() as HttpURLConnection
+        conn.connectTimeout = 1000
+        conn.readTimeout = 1000
+        conn.setRequestProperty("Authorization", "Bearer $apiSecret")
+        val ok = conn.responseCode == 200
+        runCatching { conn.inputStream.close() }
+        conn.disconnect()
+        ok
+    } catch (_: Exception) {
+        // 内核还没起监听，继续等
+        false
+    }
+
+    /**
+     * 轮询 /version，确认 mihomo 的 REST 控制口真的活了。
+     *
+     * 内核实测 24ms 就绪，但以前固定 250ms 一探，正常情况也要白等 220ms 以上
+     * （日志里 `starting core` 与 `REST ready` 的时间戳差 307ms 就是这么来的）。
+     * 改成 80 → 120 → 250 退避：正常情况第一轮就命中，失败路径才逐步放宽。
+     */
+    private fun awaitController(port: Int, timeoutMs: Long, apiSecret: String): Boolean {
         val started = System.currentTimeMillis()
         val deadline = started + timeoutMs
         var lastLog = 0L
+        var wait = 80L
         while (System.currentTimeMillis() < deadline) {
             if (Thread.currentThread().isInterrupted) return false
-            try {
-                val conn = URL("http://127.0.0.1:$port/version").openConnection() as HttpURLConnection
-                conn.connectTimeout = 1000
-                conn.readTimeout = 1000
-                conn.setRequestProperty("Authorization", "Bearer $apiSecret")
-                if (conn.responseCode == 200) {
-                    conn.inputStream.close()
-                    Log.i(TAG, "REST ready after ${System.currentTimeMillis() - started}ms")
-                    return true
-                }
-                conn.disconnect()
-            } catch (_: Exception) {
-                // 内核还没起监听，继续等
+            if (restReady(port, apiSecret)) {
+                Log.i(TAG, "REST ready after ${System.currentTimeMillis() - started}ms")
+                return true
             }
             val elapsed = System.currentTimeMillis() - started
             if (elapsed - lastLog >= 3000) {
                 lastLog = elapsed
                 Log.i(TAG, "waiting REST $port ... ${elapsed}ms")
             }
-            Thread.sleep(250)
+            Thread.sleep(wait)
+            wait = when {
+                wait < 120 -> 120L
+                wait < 250 -> 250L
+                else -> 250L
+            }
         }
         return false
     }
@@ -432,11 +526,122 @@ class CoreVpnService : VpnService() {
         }
     }
 
-    /** 经隧道访问 Cloudflare trace：出口 IP / 机房 / 时延都是实测值 */
+    /**
+     * 等隧道真的能出一次网：单次 204 就算连通（与桌面 1.9.43 同一判据）。
+     *
+     * 以前这里是完整的一次 Cloudflare trace —— 出口 IP、国家、机房全在
+     * 「是否连上」的关键路径上，而节点型出口（CF Worker + proxyIP）刚建隧道时
+     * cloudflare.com 常常还没通，实测会吃满 8 秒超时。这正是安卓上用户感知
+     * 3-4 秒、前段其实只花 375ms 的原因。
+     *
+     * 失败按 80→160→240→400ms 放宽重试，直到 timeoutMs 用尽；内核在循环中途
+     * 退出（REST 连续 3 次连不上）就立刻收手，不把时间耗在空端口上。
+     *
+     * @return 单次 204 的往返毫秒数，作为首页的初始时延
+     */
+    private fun waitOnline(apiPort: Int, apiSecret: String, timeoutMs: Long): Long {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var lastErr = "无响应"
+        var wait = 80L
+        var restFails = 0
+        while (System.currentTimeMillis() < deadline) {
+            if (Thread.currentThread().isInterrupted) throw IllegalStateException("连接已取消")
+            // 单次探测的超时不超过剩余窗口：否则最后那一次探测会把总时长拖出去
+            // 好几秒（用户设 8 秒、实际等 12 秒）。
+            val left = (deadline - System.currentTimeMillis()).coerceAtLeast(300L)
+            try {
+                return probeOnline(minOf(4000L, left).toInt())
+            } catch (e: Throwable) {
+                lastErr = e.message ?: "无响应"
+            }
+            restFails = if (restReady(apiPort, apiSecret)) 0 else restFails + 1
+            if (restFails >= 3) throw IllegalStateException("内核已退出（$lastErr）")
+            val remain = deadline - System.currentTimeMillis()
+            if (remain <= 0) break
+            Thread.sleep(minOf(wait, remain))
+            if (wait < 400) wait = minOf(400L, wait + 80L)
+        }
+        throw IllegalStateException("隧道已建立但外网不通（$lastErr）")
+    }
+
+    /**
+     * 单次 204 探测：经隧道打一次 generate_204，2xx 即认为隧道可用。
+     *
+     * 用 http 而不是 https：隧道刚建立时 TLS 还要多两三个往返，
+     * 而这里只需要一个「确实能出去」的证据。
+     *
+     * @param timeoutMs 本次探测的连接/读取超时（由调用方按剩余窗口给）
+     */
+    private fun probeOnline(timeoutMs: Int): Long {
+        val started = System.currentTimeMillis()
+        val conn = URL(PROBE_204_URL).openConnection() as HttpURLConnection
+        conn.connectTimeout = timeoutMs
+        conn.readTimeout = timeoutMs
+        conn.useCaches = false
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) throw IllegalStateException("外网连通性检查失败（HTTP $code）")
+            return System.currentTimeMillis() - started
+        } finally {
+            runCatching { conn.disconnect() }
+        }
+    }
+
+    private data class ExitQuick(val ip: String, val country: String, val city: String, val isp: String)
+
+    /** 出口快速来源：ip-api 一次往返同时拿到 IP / 国家 / 城市 / ASN */
+    private fun sampleSelfLoc(): ExitQuick {
+        val conn = URL(IPAPI_URL).openConnection() as HttpURLConnection
+        conn.connectTimeout = 3000
+        conn.readTimeout = 3000
+        conn.useCaches = false
+        val body = try {
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            runCatching { conn.disconnect() }
+        }
+        val v = JSONObject(body)
+        if (v.optString("status") != "success") throw IllegalStateException("ip-api 未返回结果")
+        val ip = v.optString("query")
+        if (ip.isEmpty()) throw IllegalStateException("ip-api 未返回出口 IP")
+        return ExitQuick(
+            ip = ip,
+            country = v.optString("countryCode"),
+            city = v.optString("city"),
+            isp = v.optString("as").ifEmpty { v.optString("isp") },
+        )
+    }
+
+    /** 纯回显源：只要 IP。ip-api 限流时至少把 IP 填上 */
+    private fun sampleIpEcho(): ExitQuick {
+        val conn = URL(IP_ECHO_URL).openConnection() as HttpURLConnection
+        conn.connectTimeout = 3000
+        conn.readTimeout = 3000
+        conn.useCaches = false
+        val line = try {
+            conn.inputStream.bufferedReader().use { it.readLine() ?: "" }
+        } finally {
+            runCatching { conn.disconnect() }
+        }.trim()
+        // 只接受像 IP 的响应，避免把错误页当 IP
+        if (line.isEmpty() || line.length > 45 ||
+            !line.all { it.isLetterOrDigit() || it == '.' || it == ':' }
+        ) {
+            throw IllegalStateException("回显源未返回 IP")
+        }
+        return ExitQuick(line, "", "", "")
+    }
+
+    /**
+     * 经隧道访问 Cloudflare trace：出口 IP / 机房 / 时延都是实测值。
+     *
+     * 单次 5 秒（连接 + 读取各 5 秒）：这条路径已经不在「是否连上」的关键路径上，
+     * 只负责补展示信息；原来的 8+8 会让失败路径最坏白等 16 秒。
+     */
     private fun traceThroughTunnel(): Trace {
         val conn = URL(TRACE_URL).openConnection() as HttpURLConnection
-        conn.connectTimeout = 8000
-        conn.readTimeout = 8000
+        conn.connectTimeout = 5000
+        conn.readTimeout = 5000
         return readTrace(conn)
     }
 
@@ -444,8 +649,8 @@ class CoreVpnService : VpnService() {
     private fun traceViaProxy(port: Int): Trace {
         val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port))
         val conn = URL(TRACE_URL).openConnection(proxy) as HttpURLConnection
-        conn.connectTimeout = 8000
-        conn.readTimeout = 8000
+        conn.connectTimeout = 5000
+        conn.readTimeout = 5000
         return readTrace(conn)
     }
 
@@ -592,6 +797,15 @@ class CoreVpnService : VpnService() {
         private const val FAST_CONNECT = true
         /** 出口校验目标：预检与连接后校验都用它，两条路径对「通」的定义才一致 */
         private const val TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
+        /**
+         * 连接判据：单次 204 即可（与桌面 1.9.43 同一判据）。
+         * 用 http 省掉隧道刚建立时的 TLS 握手，generate_204 本身就是最轻的目标。
+         */
+        private const val PROBE_204_URL = "http://www.gstatic.com/generate_204"
+        /** 出口详情的快速来源：一次请求同时拿 IP / 国家 / 城市 / ASN */
+        private const val IPAPI_URL = "http://ip-api.com/json/?fields=status,countryCode,city,as,isp,query"
+        /** ip-api 限流时的纯回显兜底 */
+        private const val IP_ECHO_URL = "https://checkip.amazonaws.com"
         const val CHANNEL_ID = "antun_vpn"
         const val NOTIF_ID = 1001
         const val ACTION_START = "com.antun.app.action.START"

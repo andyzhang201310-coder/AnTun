@@ -107,8 +107,9 @@ class MainActivity : Activity() {
 
         val root = ViewGroup.LayoutParams.MATCH_PARENT
         // debug 包开 WebView 调试端口（adb forward tcp:9222 localabstract:webview_devtools_remote_<pid>），
-        // 电视端调遥控焦点全靠它读 DOM 状态；release 包里这段不会编译进去
-        if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
+        // 电视端调遥控焦点全靠它读 DOM 状态；release 包默认关闭（同机应用能连上 CDP
+        // 读到代理配置），需要量耗时/量布局时把 TIMING_BUILD 临时改 true 编一版。
+        if (BuildConfig.DEBUG || TIMING_BUILD) WebView.setWebContentsDebuggingEnabled(true)
         web = WebView(this)
         val bg = if (isNight) Color.parseColor("#0B0F14") else Color.parseColor("#F7F8FA")
         web.setBackgroundColor(bg)
@@ -351,6 +352,11 @@ class MainActivity : Activity() {
         const val REQ_NOTIF = 1002
         const val REQ_CAMERA = 1003
         private const val TAG = "AnTun"
+        /**
+         * 排查开关：release 包默认不开 WebView 调试口（同机应用能连上 CDP 读代理配置）。
+         * 需要在真机/模拟器上量连接耗时或量 DOM 布局时，临时改 true 编译一版。
+         */
+        private const val TIMING_BUILD = false
         /** 调试用：settings put global antun_tv_mode 1 可强制电视布局 */
         private const val TV_MODE_SETTING = "antun_tv_mode"
     }

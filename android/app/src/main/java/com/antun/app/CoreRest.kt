@@ -173,14 +173,39 @@ object CoreRest {
     }
 
     /**
+     * 轻量存活探测：经隧道打一次 generate_204，2xx 即隧道可用。
+     *
+     * 前端 4 秒一轮的健康检查走这条（与桌面 `probeStatus(lite=true)` 对齐）。
+     * 以前每轮都跑完整 trace（各 6 秒超时），隧道刚起来或有抖动时一次探测就能
+     * 占满一整个周期，判定断线的时间也因此被拖长；而健康检查只需要「出得去」。
+     */
+    fun probeAlive(): Exit {
+        val started = System.currentTimeMillis()
+        val conn = URL("http://www.gstatic.com/generate_204").openConnection() as HttpURLConnection
+        conn.connectTimeout = 4000
+        conn.readTimeout = 4000
+        conn.useCaches = false
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) throw IllegalStateException("隧道内连通性检查失败（HTTP $code）")
+            return Exit("", "", "", System.currentTimeMillis() - started)
+        } finally {
+            runCatching { conn.disconnect() }
+        }
+    }
+
+    /**
      * 经隧道取一次真实出口。这是"隧道是否真的通"的唯一判据：
      * 内核进程活着、端口在监听，都不代表流量能出去（桌面端踩过这个坑）。
+     *
+     * 单次 5 秒超时：这条路只用于「补出口信息」（连接后没拿到 IP 时兜底），
+     * 原来的 6+6 在节点型出口下常常白等 12 秒。
      */
     fun probeExit(): Exit {
         val started = System.currentTimeMillis()
         val conn = URL("https://www.cloudflare.com/cdn-cgi/trace").openConnection() as HttpURLConnection
-        conn.connectTimeout = 6000
-        conn.readTimeout = 6000
+        conn.connectTimeout = 5000
+        conn.readTimeout = 5000
         val body = conn.inputStream.bufferedReader().use { it.readText() }
         val latency = System.currentTimeMillis() - started
         conn.disconnect()

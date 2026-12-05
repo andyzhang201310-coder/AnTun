@@ -276,8 +276,11 @@ object NativeOps {
             // 隧道被系统撤销后流量走直连，probeExit 仍然成功，只看 ok 会把
             // 「VPN 已经没了但网还能上」当成健康，界面就一直停在已连接。
             val tunActive = CoreVpnService.tunnelActive(activity)
+            // lite = 前端 4 秒健康检查，只要「出得去」这个事实（单次 204）。
+            // 出口 IP / 国家是展示信息，不该出现在断线判定的关键路径上。
+            val lite = a.optBoolean("lite", false)
             try {
-                val exit = CoreRest.probeExit()
+                val exit = if (lite) CoreRest.probeAlive() else CoreRest.probeExit()
                 JSONObject().apply {
                     put("ok", true)
                     put("exitIp", exit.ip)
