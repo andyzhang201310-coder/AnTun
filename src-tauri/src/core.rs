@@ -2034,6 +2034,28 @@ pub async fn core_connect(
                         ..Default::default()
                     });
                 }
+                // 只有失败原因指向「凭证」时才回退内置共享凭证。
+                //
+                // 以前是不管什么原因都回退重试一次，代价是等待时间直接翻倍：
+                // 前端按「每次尝试 12 秒」换端点的设计被放大成 24 秒，用户设 30 秒
+                // 就变成 60 秒；订阅节点不通时回退内置 WARP 更是完全跑偏
+                // （那条链路根本没用到凭证，白白多等一轮）。
+                let cred_related = {
+                    let l = first_err.to_lowercase();
+                    [
+                        "authentication", "handshake", "bad key", "invalid key",
+                        "reserved", "unauthorized", "credential", "认证", "密钥",
+                    ]
+                    .iter()
+                    .any(|k| l.contains(k))
+                };
+                if !cred_related {
+                    return Ok(CoreResult {
+                        error: first_err,
+                        credential_source: src,
+                        ..Default::default()
+                    });
+                }
                 // 当前凭证建立不了隧道 → 回退内置共享凭证再试一次
                 let _ = app.emit(
                     "antun-credential",
@@ -2318,13 +2340,13 @@ fn attempt_connect(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    // MASQUE H3 / in-MASQUE 使用 gvisor + bbr，首次握手可能接近 10 秒，
-    // 5 秒兜底会把可用隧道误判为失败，因此下限设为 30 秒。
-    // 订阅节点出口（CF Worker + 优选 IP）另算：实测同一端点约 1/4 的 TCP 连接会
-    // 直接挂死，只能靠多次重试撞上可用窗口，30 秒常常不够，下限提到 60 秒。
+    // 等待窗口完全交给调用方：自动择优/订阅候选由前端按「每次尝试一个较短窗口」传入，
+    // 失败立刻换下一个端点或节点。这里再硬抬到 30 / 60 秒会让「换下一个」彻底失效
+    // ——实测订阅节点不可用时用户要干等一分钟，换端点的意图全被这个 floor 吃掉了。
+    // 只保 6 秒下限，避免调用方传 0 或极小值时探测窗口不足（内核冷启动实测 88ms 就绪）。
+    let max_wait = a.timeout_sec.max(6) as u64;
+    // 订阅节点出口（CF Worker + 优选 IP）：单次探测超时要更短，好在窗口内多试几轮
     let node_exit = a.front_config.is_some() && a.sub_exit == "node";
-    let floor = if node_exit { 60 } else { 30 };
-    let max_wait = a.timeout_sec.max(floor) as u64;
     let proxy_url = format!("http://127.0.0.1:{}", a.port);
     let mut last_err = String::new();
     // 首轮不睡：核心从 spawn 到 REST 就绪实测只要 88ms，先立刻给它一次机会。
@@ -2430,7 +2452,7 @@ fn attempt_connect(
     // 根本没被使用的 WARP 凭证。
     if node_exit {
         return Err(format!(
-            "节点连接超时：{}。该节点可能已失效或当前不稳定，建议在首页点「测速节点」换一个延迟更低的节点，或重试一次。",
+            "节点不通：{}。该节点可能已失效或当前不稳定，已尝试的候选节点都不通，请在「模式」页换一个节点或点「测速节点」重新测速。",
             detail
         ));
     }

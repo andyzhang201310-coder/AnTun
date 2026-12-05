@@ -293,11 +293,18 @@ export class DesktopAdapter implements EngineAdapter {
     }
   }
 
-  /** 定时健康检查：每 6 秒一次轻量 204 探测，连续 3 次失败才判定隧道失效 */
+  /**
+   * 定时健康检查：每 4 秒一次轻量 204 探测。
+   *
+   * 以前是 6 秒一次、连续 3 次才判失效 —— 最坏要 18 秒用户才知道断线。
+   * 现在探测失败当场补一次复探（0.8 秒后）：抖动通常复探就通了，
+   * 真的断了则两次紧邻探测都失败，连续 2 轮（约 9 秒）出结论。
+   * 常态请求量只从「6 秒 1 次」变成「4 秒 1 次」，没有成倍放大。
+   */
   probe(onPoint: (p: LatencyPoint) => void): void {
     this.stopProbe()
     this.probeOnPoint = onPoint
-    this.probeTimer = setInterval(() => { void this.tick() }, 6000)
+    this.probeTimer = setInterval(() => { void this.tick() }, 4000)
   }
 
   /**
@@ -335,13 +342,33 @@ export class DesktopAdapter implements EngineAdapter {
         console.info(`[antun] probe fatal: ${r.error}`)
         window.dispatchEvent(new CustomEvent('antun-tunnel-lost', { detail: r.error }))
       } else {
-        // 单次抖动（限速 / 丢包 / 系统休眠唤醒）不当作断线，
-        // 连续 3 次（约 18 秒）都出不去才判定隧道失效。
-        this.fails += 1
-        console.info(`[antun] probe fail ${this.fails}/3: ${r.error || 'no exit'}`)
-        if (this.fails >= 3) {
+        // 单次抖动（限速 / 丢包 / 系统休眠唤醒）不当作断线。
+        // 失败当下立刻复探一次，而不是赔上整个 4 秒周期：复探通说明只是抖动，直接清零；
+        // 复探也失败才计入，连续 2 轮都出不去即判定失效（最坏约 9 秒，原方案 18 秒）。
+        console.info(`[antun] probe fail, recheck in 800ms: ${r.error || 'no exit'}`)
+        await new Promise((ok) => setTimeout(ok, 800))
+        let again: CoreResult | null = null
+        try {
+          again = await this.desk.probeStatus(this.port, true) as CoreResult
+        } catch { /* 复探本身异常按失败处理，交给下面的计数器 */ }
+        if (again && again.tunActive === false) {
           this.fails = 0
-          window.dispatchEvent(new CustomEvent('antun-tunnel-lost', { detail: r.error }))
+          window.dispatchEvent(new CustomEvent('antun-tunnel-lost', {
+            detail: 'VPN 隧道已被系统关闭（状态栏 VPN 图标消失）',
+          }))
+          return
+        }
+        if (again?.ok) {
+          this.fails = 0
+          console.info('[antun] probe recovered on recheck（瞬时抖动，不判定断线）')
+          onPoint({ t: Date.now(), ms: again.latency })
+          return
+        }
+        this.fails += 1
+        console.info(`[antun] probe fail ${this.fails}/2: ${again?.error || r.error || 'no exit'}`)
+        if (this.fails >= 2) {
+          this.fails = 0
+          window.dispatchEvent(new CustomEvent('antun-tunnel-lost', { detail: again?.error || r.error }))
         }
       }
     } catch { /* 探测异常时保留状态，下轮再试 */ }
@@ -420,7 +447,7 @@ export class AndroidAdapter implements EngineAdapter {
 export function createAdapter(platform: Platform, apiPort: number, mixedPort = 7890): EngineAdapter {
   const desk = (window as any).AnTunDesktop
   // 原生桥接（Tauri 桌面壳 / Android WebView）都实现了同一套 AnTunDesktop 接口，
-  // 优先走它：DesktopAdapter 里已经包含真实的出口校验、6 秒健康检查与 3 次容错，
+  // 优先走它：DesktopAdapter 里已经包含真实的出口校验、4 秒健康检查与失败即复探，
   // 比 AndroidAdapter 骨架完整。没有桥接的浏览器环境才退回后面的分支。
   if (desk?.isDesktop) return new DesktopAdapter(mixedPort, apiPort)
   if (platform === 'android') return new AndroidAdapter()

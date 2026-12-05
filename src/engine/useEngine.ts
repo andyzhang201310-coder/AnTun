@@ -2,7 +2,7 @@ import { useCallback, useEffect } from 'react'
 import { useStore, useLive, flushPersist } from '../store'
 import { createAdapter } from './adapters'
 import { initDesktopBridge } from '../desktop'
-import type { EngineAdapter, ConnectOptions, ConnState, Endpoint, Settings, NodeStat, SubNode } from '../types'
+import type { EngineAdapter, ConnectOptions, ConnState, Endpoint, Settings, NodeStat, SubNode, SavedNode } from '../types'
 import { tr } from '../i18n'
 
 // ============ 全局单例引擎 ============
@@ -122,6 +122,12 @@ function autoCandidates(list: Endpoint[], rank: Settings['endpointRank']): Endpo
   return rankEndpoints(pool, rank).slice(0, 3)
 }
 
+/** 一次连接尝试：端点（warp 模式换这个）+ 前置节点（订阅模式换这个） */
+interface AttemptPlan {
+  ep: Endpoint | null
+  node?: SubNode | SavedNode
+}
+
 async function engineConnect(optsOverride?: Partial<ConnectOptions>): Promise<boolean> {
   const s = useStore.getState()
   if (connectInFlight) {
@@ -161,12 +167,19 @@ async function engineConnect(optsOverride?: Partial<ConnectOptions>): Promise<bo
     if (s.settings.connMode === 'subscription' && !frontNode) {
       throw new Error('订阅模式尚未选择前置节点：请到「模式」页导入订阅并选一个节点')
     }
-    // 锁定端点只试一个；自动择优按实测排名试前 3 个（失败自动换下一个）
-    const plan: (Endpoint | null)[] = pinned
-      ? [pinned]
+    // 一次尝试 = 端点 + 前置节点。两种模式共用一份计划：
+    //   warp   模式换端点（同一个前置节点）；subscription 模式换前置节点。
+    // 每次尝试的等待窗口不长，失败立刻换下一个 —— 不再让后端把窗口硬抬到 30/60 秒。
+    const plan: AttemptPlan[] = pinned
+      ? [{ ep: pinned }]
       : (() => {
         const list = autoCandidates(s.endpoints, s.settings.endpointRank)
-        return list.length ? list : [null]
+        const eps: AttemptPlan[] = list.length ? list.map((ep) => ({ ep })) : [{ ep: null }]
+        if (!frontNode) return eps
+        // 订阅模式：端点换不换都是同一条节点链路（节点才是出口），
+        // 真正该换的是节点本身。取订阅里的其他节点作备用，最多再试 2 个。
+        const backups = s.subNodes.filter((n) => n.id !== frontNode.id).slice(0, 2)
+        return [{ ep: null, node: frontNode }, ...backups.map((n) => ({ ep: null, node: n }))]
       })()
     s.addHistory('render config -> start core')
     s.addHistory('probe endpoint -> verify exit')
@@ -175,14 +188,17 @@ async function engineConnect(optsOverride?: Partial<ConnectOptions>): Promise<bo
     for (let i = 0; i < plan.length; i++) {
       // 已取消：不要换下一个端点继续试（那会重新起一次完整连接）
       if (cancelRequested) break
-      const ep = plan[i]
-      // 前几次给较短超时，保证失败能快速换端点；最后一次用用户设置的完整超时
-      const timeoutSec = i === plan.length - 1 ? s.settings.timeoutSec : Math.min(15, s.settings.timeoutSec)
+      const attempt = plan[i]
+      const ep = attempt.ep
+      const node = attempt.node ?? frontNode
+      // 有备用候选时每次只给 12 秒：快速判定、快速换下一个（3 个候选最坏 36 秒，
+      // 原来是单节点干等 60 秒）。只有唯一候选时才用用户设置的完整超时。
+      const timeoutSec = plan.length > 1 ? Math.min(12, s.settings.timeoutSec) : s.settings.timeoutSec
       const opts: ConnectOptions = {
         protocol: s.settings.proto,
         endpoint: ep,
-        frontConfig: frontNode?.config,
-        frontType: frontNode?.nodeType,
+        frontConfig: node?.config,
+        frontType: node?.nodeType,
         captureMode: s.settings.captureMode,
         psiphon: !ON_ANDROID && s.settings.psiphon && s.settings.connMode === 'warp',
         settings: { ...s.settings, timeoutSec },
@@ -235,6 +251,12 @@ async function engineConnect(optsOverride?: Partial<ConnectOptions>): Promise<bo
         if (ep) {
           s.log('INFO', `${pinned ? 'pinned' : 'auto select'} endpoint -> ${ep.host}:${ep.port}${ep.latency ? ` (${ep.latency}ms)` : ''}`)
         }
+        // 换了备用节点才连上：把「当前节点」跟着改过来，否则界面显示 A、
+        // 实际跑的是 B，用户下次手动切换会觉得状态对不上。
+        if (node && node.id !== s.settings.frontNodeId) {
+          s.log('INFO', `session node switched -> ${node.name}`)
+          useStore.getState().setSettings({ frontNodeId: node.id })
+        }
         // 出口 IP 现在是后台补的，这一刻可能还没有，别在日志里打出空的 exit=/colo=
         const exitPart = [
           state.exitIp ? `exit=${state.exitIp}` : '',
@@ -247,16 +269,17 @@ async function engineConnect(optsOverride?: Partial<ConnectOptions>): Promise<bo
         lastErr = e.message
         // 取消引起的 reject 不算「这个端点失败」，不要刷成 WARN 让用户以为节点有问题
         if (cancelRequested) break
-        s.log('WARN', `endpoint ${ep ? `${ep.host}:${ep.port}` : 'default'} failed: ${e.message}`)
-        // 选中节点本身不通：几个候选端点走的是同一条出口（节点是前置传输），
-        // 换端点纯属空转，而且在安卓上每试一次都要重起一次内核。直接停手。
-        const msg = String(e.message || '')
-        if (frontNode && /节点不通/.test(msg)) break
+        const label = node ? node.name : (ep ? `${ep.host}:${ep.port}` : 'default')
+        s.log('WARN', `${node ? 'node' : 'endpoint'} ${label} failed: ${e.message}`)
         // 底层网络被系统撤掉（电视上以太网会被标成「未连接」）：重试只会
         // 再建一次隧道、再把底层网络踩一遍，必须停手让用户去恢复网络。
+        // 注意：「节点不通」不再直接停手 —— 那正是换下一个备用节点该做的事。
+        const msg = String(e.message || '')
         if (/系统撤掉了底层网络/.test(msg)) break
         if (i < plan.length - 1) {
-          s.addHistory(`switch endpoint: ${ep?.host ?? '—'} -> ${plan[i + 1]?.host ?? '—'}`, false)
+          const next = plan[i + 1]
+          const nextLabel = next.node ? next.node.name : (next.ep ? `${next.ep.host}:${next.ep.port}` : '—')
+          s.addHistory(`switch ${next.node ? 'node' : 'endpoint'}: ${label} -> ${nextLabel}`, false)
         }
       }
     }
