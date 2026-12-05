@@ -68,6 +68,12 @@ export interface CoreResult {
   split?: boolean
   /** 本次采样到的出口 IP（去重，最多 3 个） */
   samples?: string[]
+  /**
+   * 连接成功时刻（毫秒，Rust 侧时间）。
+   * 出口详情是后台补上来的，靠它把结果和具体某一次连接对上：
+   * 断开重连后旧隧道的采样不会贴到新连接上。
+   */
+  connectedAtMs?: number
 }
 
 /** 单个 WARP 端点的真实探测结果 */
@@ -342,6 +348,18 @@ export function initDesktopBridge() {
 
   void listen('app-update-progress', (e) => {
     window.dispatchEvent(new CustomEvent('antun-update-progress', { detail: e.payload }))
+  })
+
+  // 连接阶段播报（准备 / Psiphon / 起内核完成 → 验证出口）
+  void listen('antun-connect-stage', (e) => {
+    window.dispatchEvent(new CustomEvent('antun-connect-stage', { detail: e.payload }))
+  })
+
+  // 连接成功后后台补齐的出口详情（IP / 国家 / 城市 / ASN / 轮换标记）。
+  // 连接判定只看一次 204，这些展示用信息是事后补上来的，所以单独走事件，
+  // 让界面先显示「已连接」再自己把 IP 填进去。
+  void listen('antun-exit-info', (e) => {
+    window.dispatchEvent(new CustomEvent('antun-exit-info', { detail: e.payload }))
   })
 
   window.AnTunDesktop = {

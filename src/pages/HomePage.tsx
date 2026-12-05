@@ -30,7 +30,18 @@ export function HomePage() {
    */
   const [connectStart, setConnectStart] = useState<number | null>(null)
   const [clock, setClock] = useState(() => Date.now())
-  /** 是否以管理员身份运行：只在桌面端有意义，TUN 全局模式的前提 */
+  /**
+   * 后端播报的连接阶段（prepare / psiphon / verify）。
+   * 连接要经历几段，耗时从几百毫秒到几十秒（Psiphon 首次启动要下载列表），
+   * 只给一个涨秒表看不出「在动还是在卡」，所以把当前阶段拼进那一行。
+   * 监听常驻：连上那一刻的阶段事件可能早于组件 effect 的注册。
+   */
+  const [stage, setStage] = useState('')
+  useEffect(() => {
+    const on = (e: Event) => setStage(String(((e as CustomEvent).detail || {}).stage || ''))
+    window.addEventListener('antun-connect-stage', on)
+    return () => window.removeEventListener('antun-connect-stage', on)
+  }, [])  /** 是否以管理员身份运行：只在桌面端有意义，TUN 全局模式的前提 */
   const [elevated, setElevated] = useState(true)
   /**
    * Psiphon 核心是否已安装。
@@ -84,6 +95,10 @@ export function HomePage() {
       setConnectStart(null)
       return
     }
+    // 断开期间 clock 的定时器是停的，它会停在上一轮的值。重连的第一帧若拿
+    // 「旧 clock - 新 connectStart」就会算出负数（实测闪出过 -34.0s）。
+    // 先把 clock 对齐到现在，再开始计时。
+    setClock(Date.now())
     setConnectStart((v) => v ?? Date.now())
     const id = window.setInterval(() => setClock(Date.now()), 100)
     return () => window.clearInterval(id)
@@ -377,9 +392,16 @@ export function HomePage() {
     await reconnectIfNeeded()
   }
 
+  /**
+   * 当前连接阶段的文案。后端只会播报这三种，未知值一律不显示 ——
+   * 直接拿 stage 拼 i18n key 遇到新值会把 key 本身印到界面上。
+   */
+  const stageLabel = stage === 'prepare' || stage === 'psiphon' || stage === 'verify'
+    ? t(`stage_${stage}`)
+    : ''
+
   /** 圆环内副标题：会话时长 / 收尾 / 取消提示 / 空闲标语，四种状态共用一行，空间只有约 150px */
-  const ringSub = conn.connected && conn.startedAt
-    ? `${t('sessionClock')} ${formatDuration(Date.now() - conn.startedAt)}`
+  const ringSub = conn.connected && conn.startedAt    ? `${t('sessionClock')} ${formatDuration(Date.now() - conn.startedAt)}`
     : cancelling
       ? t('cancelPending')
       : conn.connecting
@@ -423,10 +445,11 @@ export function HomePage() {
               <div className="muted connect-sub" style={{ marginTop: 4 }} title={ringSub}>
                 {ringSub}
               </div>
-              {/* 连接过程中显示「已用时间」，连上后这一行让位给会话时长（上面那行） */}
+              {/* 连接过程中显示「当前阶段 + 已用时间」，连上后这一行让位给会话时长（上面那行） */}
               {conn.connecting && !cancelling && connectStart !== null && (
                 <div className="mono connect-elapsed" title={t('connectElapsed')}>
-                  {t('connectElapsed')} {((clock - connectStart) / 1000).toFixed(1)}s
+                  {stageLabel ? `${stageLabel} · ` : `${t('connectElapsed')} `}
+                  {((clock - connectStart) / 1000).toFixed(1)}s
                 </div>
               )}
             </div>
@@ -670,7 +693,11 @@ export function HomePage() {
         <Stat label={t('exitIp')} value={
           <span className="with-flag">
             <Flag code={conn.country} lang={settings.lang} globe={false} />
-            <span>{conn.exitIp || '—'}</span>
+            {/* 连上了但后台采样还没回来：明确告诉用户「在识别」，
+                比一个像坏掉的破折号更像在做事（这中间通常只有几百毫秒） */}
+            <span className={conn.connected && !conn.exitIp ? 'identifying' : undefined}>
+              {conn.exitIp || (conn.connected ? t('identifying') : '—')}
+            </span>
           </span>
         } sub={t('sessionClock') + ': ' + (conn.session || '—')} color="var(--brand)" />
         <Stat label={t('country') + ' / ' + t('colo')} value={

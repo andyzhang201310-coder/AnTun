@@ -54,6 +54,9 @@ let disconnectInFlight = false
 const CLEARED_CONN: Partial<ConnState> = {
   connected: false, connecting: false, startedAt: null,
   exitIp: '', country: '', colo: '', city: '', latency: 0,
+  // 出口归属与轮换标记也要清：之前漏了它们，断开后「国家 / 机房」那格还会
+  // 挂着一个 Cloudflare / 出口轮换，看起来像没断干净。
+  isp: '', rotating: false, split: false, exitSamples: [],
   up: 0, down: 0, upRate: 0, downRate: 0, session: '',
 }
 
@@ -232,7 +235,12 @@ async function engineConnect(optsOverride?: Partial<ConnectOptions>): Promise<bo
         if (ep) {
           s.log('INFO', `${pinned ? 'pinned' : 'auto select'} endpoint -> ${ep.host}:${ep.port}${ep.latency ? ` (${ep.latency}ms)` : ''}`)
         }
-        s.log('INFO', `connected: exit=${state.exitIp} colo=${state.colo} ${state.latency}ms`)
+        // 出口 IP 现在是后台补的，这一刻可能还没有，别在日志里打出空的 exit=/colo=
+        const exitPart = [
+          state.exitIp ? `exit=${state.exitIp}` : '',
+          state.colo ? `colo=${state.colo}` : '',
+        ].filter(Boolean).join(' ')
+        s.log('INFO', `connected${exitPart ? `: ${exitPart}` : ''} ${state.latency}ms`)
         s.addHistory(`connected ${state.session}`)
         return true
       } catch (e: any) {
@@ -386,6 +394,51 @@ function bindTunnelWatcher() {
       if (d.ok) s.log('INFO', `credential: 已为本机注册独享 WARP 身份（${d.source || 'auto'}）`)
       else s.log('WARN', `credential: 独享身份注册失败，继续使用内置凭证（${d.error || '未知原因'}）`)
     }
+  })
+  /**
+   * 连接成功后补上来的出口详情。
+   *
+   * 「连上」的判据只有一次 204 探测，出口 IP / 国家 / 机房 / 轮换标记是后台
+   * 采完再推过来的。所以这里要：
+   * 1. 只在它确实属于当前这次连接时合并（用户可能已经断开或换了节点）；
+   * 2. 顺便补记「这个端点落到哪个机房」——连接的那一刻这些字段还是空的。
+   */
+  window.addEventListener('antun-exit-info', (e) => {
+    const d = ((e as CustomEvent).detail || {}) as {
+      connectedAtMs?: number
+      exitIp?: string; country?: string; city?: string; colo?: string; isp?: string
+      rotating?: boolean; split?: boolean; samples?: string[]
+    }
+    const s = useStore.getState()
+    if (!d.exitIp || !s.conn.connected) return
+    // 时间戳对不上 = 这是上一次连接的采样结果，丢掉，别贴到新连接上
+    if (d.connectedAtMs && s.conn.startedAt && Math.abs(s.conn.startedAt - d.connectedAtMs) > 2000) return
+    s.setConn({
+      exitIp: d.exitIp,
+      country: d.country || s.conn.country,
+      // 第一段（快速填值）和 第二段（完整补齐）是两次上报，缺什么就保留上一次的，
+      // 不要用空字符串把这些字段洗掉 —— 那会让国旗/城市闪一下再消失。
+      city: d.city || s.conn.city,
+      colo: d.colo || '',
+      isp: d.isp || s.conn.isp,
+      rotating: !!d.rotating,
+      split: !!d.split,
+      exitSamples: d.samples || [],
+    })
+    const ep = s.conn.endpoint
+    // 只有第二段上报带 rotating/split（完整结论），第一段只是即时填值。
+    // 拿第一段也记一次会让「端点 → 机房」的命中次数虚高一倍。
+    if (ep && d.rotating !== undefined && (d.country || d.colo)) {
+      s.recordColo({
+        id: `${ep.host}:${ep.port}`,
+        host: ep.host,
+        port: ep.port,
+        country: d.country || '',
+        colo: d.colo || '',
+        city: d.city || '',
+      })
+    }
+    s.log('INFO', `exit: ${d.exitIp}${d.country ? ` ${d.country}` : ''}${d.colo ? ` ${d.colo}` : ''}`)
   })
 }
 

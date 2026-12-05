@@ -458,6 +458,11 @@ html.tv .ver-dot { width: 13px; height: 13px; margin-right: 10px; box-shadow: 0 
 .with-flag { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
 /* 内层 span 必须给 min-width:0，否则 flex 子项的 auto 最小宽度会顶住、省略号不生效 */
 .with-flag > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+/* 出口 IP 还在后台采样：呼吸式淡入淡出，表示「正在识别」而不是「没有值」 */
+.identifying { color: var(--text-3); animation: identifying-breathe 1.4s ease-in-out infinite; }
+@keyframes identifying-breathe { 0%, 100% { opacity: .45 } 50% { opacity: 1 } }
+/* 电视端整体字号放大，识别的占位也要跟着放大，否则会比周围小一圈 */
+html.tv .identifying { font-size: inherit; }
 
 /* ============ 连接明细（首页「连接设备」） ============ */
 .conn-table { display: flex; flex-direction: column; }

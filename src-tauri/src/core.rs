@@ -158,6 +158,10 @@ pub struct CoreResult {
     /// 本次采样到的出口 IP（去重，最多 3 个），给用户看"确实每次不一样"
     #[serde(default)]
     pub samples: Vec<String>,
+    /// 本次连接成功时刻（毫秒）。前端用它给出口信息补全做配对，
+    /// 避免断开重连后旧隧道的采样结果贴到新连接上。
+    #[serde(default)]
+    pub connected_at_ms: u64,
 }
 
 impl CoreResult {
@@ -672,8 +676,10 @@ fn kill_stale_core(app: &AppHandle) {
             .stderr(Stdio::null())
             .status();
     }
-    // 给系统一点时间回收监听套接字，避免紧接着的绑定撞上 TIME_WAIT
-    std::thread::sleep(Duration::from_millis(400));
+    // 给系统一点时间回收监听套接字，避免紧接着的绑定撞上 TIME_WAIT。
+    // 这个等待只在真的杀掉残留核心时才需要 —— 平时没有残留就直接返回，
+    // 不该在每次连接都固定付 400ms（这是纯等待，什么也没做）。
+    std::thread::sleep(Duration::from_millis(180));
 }
 
 /// 把核心进程放进「随主进程一起结束」的 Job 对象。
@@ -2085,12 +2091,22 @@ impl Drop for PsiphonGuard<'_> {
 }
 
 /// 单次尝试：失败一律返回 Err（区分于"成功但结果不完美"），便于上层决定是否回退。
+/// 连接阶段播报。
+///
+/// 连接要经过「准备 → 起内核 → 验证出口」三段，耗时从几百毫秒到几十秒不等
+/// （Psiphon 首次启动要下载服务器列表）。只给用户一个转圈的秒表，他不知道
+/// 是在正常等待还是卡住了；播报当前阶段至少能让他判断「有在动」。
+fn emit_stage(app: &AppHandle, stage: &str) {
+    let _ = app.emit("antun-connect-stage", serde_json::json!({ "stage": stage }));
+}
+
 fn attempt_connect(
     app: &AppHandle,
     state: &CoreState,
     cred: &WarpCredential,
     a: &ConnectArgs,
 ) -> Result<CoreResult, String> {
+    emit_stage(app, "prepare");
     let mut cred = fill_defaults(cred.clone());
     // 选定的端点覆盖凭证里的默认端点：这是「自动择优 / 手动锁定」真正生效的地方。
     // MASQUE 系不走这里（端点与 SNI 由 Cloudflare 固定下发，改了反而连不上）。
@@ -2126,6 +2142,9 @@ fn attempt_connect(
     let mut psi_guard = PsiphonGuard { app, keep: !a.psiphon };
     let psiphon_port = if a.psiphon {
         psi_guard.keep = false;
+        // 首次启动要下载服务器列表（实测约 30 秒），单独播报这一段，
+        // 否则界面会一直停在「准备中」，看起来像卡死。
+        emit_stage(app, "psiphon");
         if is_cancelled(app) {
             return Err(CANCELLED.into());
         }
@@ -2269,6 +2288,8 @@ fn attempt_connect(
     if let Ok(mut guard) = state.child.lock() {
         *guard = Some(child);
     }
+    // 内核已在跑，接下来是等隧道握手 + 连通性判定，这一段才是真正要等的
+    emit_stage(app, "verify");
 
     // 配置里含节点 UUID / 密码 / REALITY 公钥，属凭据级材料，不该长期留在磁盘。
     // mihomo 启动时同步解析配置并建监听；这里延迟 1.5 秒删除（慢磁盘也够），
@@ -2292,13 +2313,13 @@ fn attempt_connect(
         ));
     }
 
-    // 6. 等待核心就绪 + 真实出口探测（轮询，直到成功或超时）
+    // 6. 等待隧道可用（轮询，直到成功或超时）
     let started = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    // MASQUE H3 / in-MASQUE 使用 gvisor + bbr，首次握手与双重出口探测
-    // 可能接近 10 秒，5 秒兜底会把可用隧道误判为失败，因此下限设为 30 秒。
+    // MASQUE H3 / in-MASQUE 使用 gvisor + bbr，首次握手可能接近 10 秒，
+    // 5 秒兜底会把可用隧道误判为失败，因此下限设为 30 秒。
     // 订阅节点出口（CF Worker + 优选 IP）另算：实测同一端点约 1/4 的 TCP 连接会
     // 直接挂死，只能靠多次重试撞上可用窗口，30 秒常常不够，下限提到 60 秒。
     let node_exit = a.front_config.is_some() && a.sub_exit == "node";
@@ -2306,9 +2327,14 @@ fn attempt_connect(
     let max_wait = a.timeout_sec.max(floor) as u64;
     let proxy_url = format!("http://127.0.0.1:{}", a.port);
     let mut last_err = String::new();
+    // 首轮不睡：核心从 spawn 到 REST 就绪实测只要 88ms，先立刻给它一次机会。
+    // 之后按 150 → 250 → 400 → 600(封顶) 退避 —— 隧道刚起来时失败是常态，
+    // 前几轮探得密一点能更早撞上可用窗口，而不是每轮都固定赔 600ms。
+    let mut backoff = 0u64;
+    let mut round: u32 = 0;
 
     loop {
-        // 用户点「取消连接」：立刻收尾，不把这一轮的出口探测跑完
+        // 用户点「取消连接」：立刻收尾，不把这一轮的探测跑完
         if is_cancelled(app) {
             stop_child(state);
             let _ = restore_system_proxy(app);
@@ -2321,9 +2347,18 @@ fn attempt_connect(
         if now.saturating_sub(started) >= max_wait {
             break;
         }
-        std::thread::sleep(Duration::from_millis(600));
+        if backoff > 0 {
+            std::thread::sleep(Duration::from_millis(backoff));
+        }
+        round += 1;
+        backoff = match round {
+            1 => 150,
+            2 => 250,
+            3 => 400,
+            _ => 600,
+        };
 
-        // 内核若已退出（端口被占、配置被拒、二进制损坏），继续等出口探测没有意义：
+        // 内核若已退出（端口被占、配置被拒、二进制损坏），继续等探测没有意义：
         // 探测会一直打到别人占着的端口上，最后报成「超时」，根因全被掩盖。
         let exited = {
             let mut guard = state.child.lock().ok();
@@ -2343,17 +2378,9 @@ fn attempt_connect(
             });
         }
 
-        // 订阅节点出口的不稳定窗口更短，单次探测收紧到 5 秒，换来更多重试次数
-        let probe = if node_exit {
-            probe_exit_with(&proxy_url, 5)
-        } else {
-            probe_exit(&proxy_url)
-        };
-        match probe {
-            Ok(mut info) => {
-                // 如实回报实际使用的端点，便于前端核对而不是靠猜
-                info.endpoint_host = cred.endpoint_host.clone();
-                info.endpoint_port = cred.endpoint_port;
+        // 判据只有一个 204。后端不稳定时用 5 秒单次超时，换取更多次重试机会。
+        match probe_online(&proxy_url, 5) {
+            Ok(ms) => {
                 // 隧道已验证可用：把系统代理指向本地核心，浏览器才会真正走 WARP
                 if let Err(e) = set_system_proxy(app, a.port) {
                     stop_child(state);
@@ -2362,7 +2389,27 @@ fn attempt_connect(
                 }
                 // 连接成功：Psiphon 进程交给 state 持有，随 core_stop 一起结束
                 psi_guard.keep = true;
-                return Ok(info);
+                let connected_at_ms = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                // 出口 IP / 归属 / 轮换判定全在后台补，不占用户的上网时间
+                enrich_exit_info(
+                    app.clone(),
+                    proxy_url.clone(),
+                    connected_at_ms,
+                    if node_exit { 5 } else { 8 },
+                );
+                return Ok(CoreResult {
+                    ok: true,
+                    latency: ms,
+                    credential_source: String::new(),
+                    // 如实回报实际使用的端点，便于前端核对而不是靠猜
+                    endpoint_host: cred.endpoint_host.clone(),
+                    endpoint_port: cred.endpoint_port,
+                    connected_at_ms,
+                    ..Default::default()
+                });
             }
             Err(e) => last_err = e,
         }
@@ -2398,6 +2445,117 @@ fn attempt_connect(
     ))
 }
 
+/// 连接成功的唯一判据：经本地代理能不能拿到 204。
+///
+/// 以前这里用的是完整出口探测（trace 拿 IP + 204 复核 + 三次采样 + 一次 ASN
+/// 反查，共 6 个请求），等于让「给用户看的展示信息」决定了「要等多久」。
+/// 实测那 5 个额外请求在节点型出口上会吃掉 2-4 秒（api.ip.sb 常挂满 5 秒超时）。
+/// 现在判据只留这一个请求，出口信息在后台补齐（见 `enrich_exit_info`）。
+fn probe_online(proxy_url: &str, timeout_secs: u64) -> Result<u32, String> {
+    let t0 = SystemTime::now();
+    let budget = timeout_secs.to_string();
+    let out = proxy_free_command("curl.exe")
+        .args([
+            "-s", "-o", "NUL", "-w", "%{http_code}", "--max-time", &budget,
+            "-x", proxy_url, "http://www.gstatic.com/generate_204",
+        ])
+        .output()
+        .map_err(|e| format!("连通性检查: {}", e))?;
+    let code = String::from_utf8_lossy(&out.stdout);
+    if !code.trim().starts_with('2') {
+        return Err(format!("外网连通性检查失败（HTTP {}）", code.trim()));
+    }
+    Ok(SystemTime::now().duration_since(t0).unwrap_or_default().as_millis() as u32)
+}
+
+/// 隧道已确认可用后，在后台补齐出口详情并推给前端。
+///
+/// 这些字段只影响展示（出口 IP / 国家 / 城市 / ASN / 是否轮换或分流），
+/// 不影响「是否连上」。放在后台的意义是：用户点连接后几百毫秒就能看到
+/// 「已连接」并立刻开始上网，IP 信息随后自己补上，而不是盯着转圈等采样。
+///
+/// `connected_at_ms` 是这次连接的标识：前端只在它和自己记录的连接时刻一致时
+/// 才合并结果，避免用户中途断开/换节点后旧隧道的信息被贴到新连接上。
+fn enrich_exit_info(app: AppHandle, proxy_url: String, connected_at_ms: u64, _timeout_secs: u64) {
+    std::thread::spawn(move || {
+        // 第一段：一次请求同时拿「出口 IP + 归属」。
+        //
+        // 走的是「普通网站」那条路径，隧道一通就能用，200-500ms 就回来。
+        // 先把它推上去，界面不用一直停在「识别中」，国旗也不会先空一格再补。
+        //
+        // 这里刻意不用 Cloudflare trace 打头：节点型出口（CF Worker + proxyIP）
+        // 对 cloudflare.com 走的是 proxyIP 那条支路，隧道刚建立时经常还没通，
+        // 实测这一等就是 8 秒超时，然后要等下一次健康检查才补上（11-17 秒）。
+        let quick = sample_self_loc(&proxy_url, 3)
+            // ip-api 偶发限速/拦截，退回纯回显源：至少先把 IP 填上
+            .or_else(|| sample_plain_t(&proxy_url, "https://checkip.amazonaws.com", 3));
+        if let Some(s) = &quick {
+            let _ = app.emit(
+                "antun-exit-info",
+                serde_json::json!({
+                    "connectedAtMs": connected_at_ms,
+                    "exitIp": s.ip,
+                    "country": s.country,
+                    "city": s.city,
+                    "isp": s.isp,
+                }),
+            );
+        }
+
+        // 第二段：trace 拿国家 / 边缘机房，再采样判轮换与分流，最后反查 ASN。
+        // 都是展示信息，慢一点没关系，但每项都给短超时，避免一项挂住拖全局。
+        let trace = probe_trace(&proxy_url, 4).ok();
+        let trace_ip = trace.as_ref().map(|t| t.ip.clone()).unwrap_or_default();
+        let trace_loc = trace.as_ref().map(|t| t.loc.clone()).unwrap_or_default();
+        let colo_code = match trace.as_ref() {
+            Some(t) if !t.colo.trim().is_empty() => t.colo.clone(),
+            Some(t) if t.warp == "on" || t.warp == "plus" => "WARP".to_string(),
+            _ => String::new(),
+        };
+
+        let probe = probe_exit_samples(&proxy_url);
+        // 主出口：普通站点看到的地址优先（那才是用户访问网站时真实出去的 IP）；
+        // 一次都没采到时退回 trace 的结果，trace 也没有就退回第一段的快速采样。
+        let (ip, country, city, colo) = match probe.primary.as_ref() {
+            Some(p) if !p.ip.is_empty() && p.ip != trace_ip => (
+                p.ip.clone(),
+                if p.country.is_empty() { trace_loc } else { p.country.clone() },
+                p.city.clone(),
+                // 机房代码与真实落地不在同一地区，留着会误导（US·LAX 配 HK 出口）
+                String::new(),
+            ),
+            _ => (
+                if !trace_ip.is_empty() {
+                    trace_ip
+                } else {
+                    quick.as_ref().map(|s| s.ip.clone()).unwrap_or_default()
+                },
+                trace_loc,
+                String::new(),
+                if probe.rotating || probe.split { String::new() } else { colo_code },
+            ),
+        };
+        if ip.is_empty() {
+            return;
+        }
+        let isp = probe.primary.as_ref().map(|s| s.isp.clone()).unwrap_or_default();
+        let _ = app.emit(
+            "antun-exit-info",
+            serde_json::json!({
+                "connectedAtMs": connected_at_ms,
+                "exitIp": ip,
+                "country": country,
+                "city": city,
+                "colo": colo,
+                "isp": isp,
+                "rotating": probe.rotating,
+                "split": probe.split,
+                "samples": probe.samples,
+            }),
+        );
+    });
+}
+
 /// 通过本地代理真实探测出口（这是判断"已连接"的唯一依据）
 ///
 /// 用 Cloudflare trace 同时拿到出口 IP 与国家（经隧道请求，能通即证明隧道可用），
@@ -2406,15 +2564,21 @@ fn probe_exit(proxy_url: &str) -> Result<CoreResult, String> {
     probe_exit_with(proxy_url, 8)
 }
 
-/// 同 `probe_exit`，但可指定单次请求超时。
+/// Cloudflare trace 的结果：只含「一次请求」就能拿到的字段。
 ///
-/// 订阅节点出口（CF Worker 优选 IP）存在「TCP 连上却一直不回包」的情况，
-/// 单次 8 秒要白等很久；缩短到 5 秒能在同样窗口内多试几轮。
-fn probe_exit_with(proxy_url: &str, timeout_secs: u64) -> Result<CoreResult, String> {
-    let t0 = SystemTime::now();
-    let budget = timeout_secs.to_string();
+/// 拆出来是为了让连接后的出口补全可以分两段上报：trace 通常几百毫秒就回来，
+/// 先把这个 IP / 国家 / 机房推给界面，采样和 ASN 反查慢慢跟在新的一次上报里。
+/// 以前全部串在一起，界面要盯着「识别中」十几秒（实测 11-17 秒）。
+struct TraceInfo {
+    ip: String,
+    loc: String,
+    warp: String,
+    colo: String,
+    ms: u32,
+}
 
-    // 1. Cloudflare trace：经隧道请求，返回 ip= / loc= 字段
+fn probe_trace(proxy_url: &str, timeout_secs: u64) -> Result<TraceInfo, String> {
+    let budget = timeout_secs.to_string();
     let trace = proxy_free_command("curl.exe")
         .args([
             "-s", "--max-time", &budget, "-x", proxy_url,
@@ -2432,19 +2596,37 @@ fn probe_exit_with(proxy_url: &str, timeout_secs: u64) -> Result<CoreResult, Str
     let mut loc = String::new();
     let mut warp = String::new();
     let mut colo = String::new();
-    let mut elapsed_ms = 0u32;
+    let mut ms = 0u32;
     for line in trace_text.lines() {
         if let Some(v) = line.strip_prefix("ip=") { ip = v.to_string(); }
         if let Some(v) = line.strip_prefix("loc=") { loc = v.to_string(); }
         if let Some(v) = line.strip_prefix("warp=") { warp = v.to_string(); }
         if let Some(v) = line.strip_prefix("colo=") { colo = v.to_string(); }
         if let Some(v) = line.strip_prefix("__ANTUN_MS__") {
-            elapsed_ms = (v.trim().parse::<f64>().unwrap_or(0.0) * 1000.0) as u32;
+            ms = (v.trim().parse::<f64>().unwrap_or(0.0) * 1000.0) as u32;
         }
     }
     if ip.is_empty() {
         return Err("未获取到出口 IP".into());
     }
+    Ok(TraceInfo { ip, loc, warp, colo, ms })
+}
+
+/// 同 `probe_exit`，但可指定单次请求超时。
+///
+/// 订阅节点出口（CF Worker 优选 IP）存在「TCP 连上却一直不回包」的情况，
+/// 单次 8 秒要白等很久；缩短到 5 秒能在同样窗口内多试几轮。
+fn probe_exit_with(proxy_url: &str, timeout_secs: u64) -> Result<CoreResult, String> {
+    let t0 = SystemTime::now();
+    let budget = timeout_secs.to_string();
+
+    // 1. Cloudflare trace：经隧道请求，返回 ip= / loc= 字段
+    let t = probe_trace(proxy_url, timeout_secs)?;
+    let trace_ip = t.ip;
+    let loc = t.loc;
+    let warp = t.warp;
+    let colo = t.colo;
+    let elapsed_ms = t.ms;
 
     // 2. 二次确认：gstatic 204（YouTube 系服务，能通即证明可访问外网）
     let check = proxy_free_command("curl.exe")
@@ -2485,7 +2667,7 @@ fn probe_exit_with(proxy_url: &str, timeout_secs: u64) -> Result<CoreResult, Str
     let probe = probe_exit_samples(proxy_url);
     let isp = probe.primary.as_ref().map(|s| s.isp.clone()).unwrap_or_default();
     let (ip, loc, city, colo) = match probe.primary.as_ref() {
-        Some(p) if !p.ip.is_empty() && p.ip != ip => (
+        Some(p) if !p.ip.is_empty() && p.ip != trace_ip => (
             p.ip.clone(),
             if p.country.is_empty() { loc } else { p.country.clone() },
             p.city.clone(),
@@ -2494,7 +2676,7 @@ fn probe_exit_with(proxy_url: &str, timeout_secs: u64) -> Result<CoreResult, Str
             String::new(),
         ),
         _ => (
-            ip,
+            trace_ip,
             loc,
             String::new(),
             if probe.rotating || probe.split { String::new() } else { colo_code },
@@ -2546,7 +2728,9 @@ fn geo_by_ip(proxy_url: &str, ip: &str) -> Option<ExitSample> {
         "http://ip-api.com/json/{}?fields=status,countryCode,city,as,isp",
         ip
     );
-    let text = curl_text(proxy_url, "5", &url)?;
+    // 反查只是给界面补 ASN / 城市，不是判据：宁可查不到，也别让一次挂住的
+    // 请求把整条出口补全流程拖到十几秒（实测 5 秒超时会吃满）。
+    let text = curl_text(proxy_url, "3", &url)?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     if v.get("status").and_then(|s| s.as_str()) != Some("success") {
         return None;
@@ -2559,9 +2743,43 @@ fn geo_by_ip(proxy_url: &str, ip: &str) -> Option<ExitSample> {
     Some(ExitSample { ip: ip.to_string(), country: pick("countryCode"), city: pick("city"), isp })
 }
 
+/// 一次请求同时拿到「自己的出口 IP + 归属」。
+///
+/// ip-api 的 `query` 就是请求方地址，所以不用先取 IP 再反查，一个往返拿全。
+/// 用于连接后的第一段快速填值：只填展示字段，不参与任何判定。
+fn sample_self_loc(proxy_url: &str, timeout_secs: u64) -> Option<ExitSample> {
+    let text = curl_text(
+        proxy_url,
+        &timeout_secs.to_string(),
+        "http://ip-api.com/json/?fields=status,countryCode,city,as,isp,query",
+    )?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    if v.get("status").and_then(|s| s.as_str()) != Some("success") {
+        return None;
+    }
+    let pick = |k: &str| v.get(k).and_then(|s| s.as_str()).unwrap_or("").to_string();
+    let ip = pick("query");
+    if ip.is_empty() {
+        return None;
+    }
+    let isp = {
+        let a = pick("as");
+        if a.is_empty() { pick("isp") } else { a }
+    };
+    Some(ExitSample { ip, country: pick("countryCode"), city: pick("city"), isp })
+}
+
 /// 纯回显源：只要 IP，用来判断「同一时刻不同站点看到的出口是否一致」。
 fn sample_plain(proxy_url: &str, url: &str) -> Option<ExitSample> {
-    let text = curl_text(proxy_url, "5", url)?;
+    sample_plain_t(proxy_url, url, 3)
+}
+
+/// 同 `sample_plain`，可指定单次超时。
+///
+/// 采样只用于展示（出口是否在轮换/分流），不该和判据一起等满 5 秒：
+/// 隧道刚起来时这几个外部站点常有 1-2 个连不上，等满就是白等。
+fn sample_plain_t(proxy_url: &str, url: &str, timeout_secs: u64) -> Option<ExitSample> {
+    let text = curl_text(proxy_url, &timeout_secs.to_string(), url)?;
     let ip = text.lines().next().unwrap_or("").trim().to_string();
     // 只接受像 IP 的响应，避免把错误页当 IP
     if ip.is_empty() || ip.len() > 45 || !ip.chars().all(|c| c.is_ascii_hexdigit() || c == '.' || c == ':') {
@@ -2635,19 +2853,8 @@ fn probe_exit_samples(proxy_url: &str) -> ExitProbe {
 /// 定时健康检查用它而不是完整 `probe_exit`（trace + 204 两次请求），
 /// 避免 Cloudflare trace 被限速或网络抖动时把可用隧道误判为断开。
 fn probe_alive(proxy_url: &str) -> Result<u32, String> {
-    let t0 = SystemTime::now();
-    let out = proxy_free_command("curl.exe")
-        .args([
-            "-s", "-o", "NUL", "-w", "%{http_code}", "--max-time", "6",
-            "-x", proxy_url, "http://www.gstatic.com/generate_204",
-        ])
-        .output()
-        .map_err(|e| format!("连通性检查: {}", e))?;
-    let code = String::from_utf8_lossy(&out.stdout);
-    if !code.trim().starts_with('2') {
-        return Err(format!("外网连通性检查失败（HTTP {}）", code.trim()));
-    }
-    Ok(SystemTime::now().duration_since(t0).unwrap_or_default().as_millis() as u32)
+    // 与连接判据是同一个请求，直接复用，避免两份实现日后各自改动跑偏
+    probe_online(proxy_url, 6)
 }
 
 /// 独立探测命令（供前端定时调用，验证隧道是否仍可用）

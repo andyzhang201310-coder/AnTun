@@ -80,3 +80,6 @@ update.json.sig
 
 # 更新签名私钥：绝不入库
 .keys/
+
+# mihomo 运行时缓存（本地测试时生成）
+cache.db

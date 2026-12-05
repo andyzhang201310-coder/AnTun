@@ -243,7 +243,9 @@ export class DesktopAdapter implements EngineAdapter {
       down: 0,
       upRate: 0,
       downRate: 0,
-      startedAt: Date.now(),
+      // 用后端回报的连接时刻而不是本地 Date.now()：出口详情会晚一步到，
+      // 两边用同一个时间戳才能确认「这条信息属于这一次连接」。
+      startedAt: result.connectedAtMs || Date.now(),
       session: (() => {
         // Psiphon 作为最终出口时，WARP / 节点都不参与，标签必须如实反映
         if (opts.psiphon) return 'Psiphon · 出口'
