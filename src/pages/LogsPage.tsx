@@ -1,7 +1,9 @@
-import { ScrollText, Copy, Trash2, FileText } from 'lucide-react'
+import { useState } from 'react'
+import { ScrollText, Copy, Trash2, FileText, RefreshCw } from 'lucide-react'
 import { useStore } from '../store'
 import { tr } from '../i18n'
 import { Card } from '../components/ui'
+import { APP_VERSION } from '../components/Shell'
 import { renderDiagnostics } from '../engine/configRenderer'
 
 const LEVEL_COLOR: Record<string, string> = {
@@ -16,9 +18,41 @@ export function LogsPage() {
   const tab = s.logsTab
   const setTab = (v: 'runtime' | 'history' | 'diag') => store.setSetting('logsTab', v)
 
-  const diagnostics = renderDiagnostics(s, platform, { connected: conn.connected, exitIp: conn.exitIp, protocol: conn.protocol })
+  // 诊断是实时快照：换页再回来/点「重新采集」都会刷新采集时间
+  const [diagAt, setDiagAt] = useState(() => Date.now())
+  const [copyState, setCopyState] = useState<'ok' | 'fail' | null>(null)
+  const diagnostics = renderDiagnostics(s, platform, conn, APP_VERSION, diagAt)
+
   const copy = (text: string) => {
-    navigator.clipboard?.writeText(text).then(() => store.log('INFO', t('copied'))).catch(() => {})
+    const done = (ok: boolean) => {
+      if (ok) store.log('INFO', t('copied'))
+      setCopyState(ok ? 'ok' : 'fail')
+      window.setTimeout(() => setCopyState(null), 2600)
+    }
+    // Android WebView 里 navigator.clipboard 常缺失（非安全上下文），
+    // 失败时退回 execCommand，并把失败明确显示出来，不再静默吞掉。
+    const fallback = () => {
+      let ok = false
+      try {
+        const ta = document.createElement('textarea')
+        ta.value = text
+        ta.setAttribute('readonly', '')
+        ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;'
+        document.body.appendChild(ta)
+        ta.select()
+        ta.setSelectionRange(0, ta.value.length)
+        ok = document.execCommand('copy')
+        document.body.removeChild(ta)
+      } catch {
+        ok = false
+      }
+      done(ok)
+    }
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(() => done(true)).catch(fallback)
+    } else {
+      fallback()
+    }
   }
 
   return (
@@ -38,7 +72,14 @@ export function LogsPage() {
           <button className="btn btn-ghost btn-sm" onClick={() => copy(tab === 'diag' ? diagnostics : tab === 'runtime' ? logs.map((l) => l.message).join('\n') : history.map((h) => h.text).join('\n'))}>
             <Copy size={14} />{t('copy')}
           </button>
-          <button className="btn btn-danger btn-sm" onClick={() => store.clearLogs()}><Trash2 size={14} />{t('clear')}</button>
+          {copyState && <span className={`copy-state ${copyState}`}>{copyState === 'ok' ? t('copied') : t('copyFail')}</span>}
+          {tab === 'diag' ? (
+            <button className="btn btn-ghost btn-sm" onClick={() => setDiagAt(Date.now())}>
+              <RefreshCw size={14} />{t('resample')}
+            </button>
+          ) : (
+            <button className="btn btn-danger btn-sm" onClick={() => store.clearLogs()}><Trash2 size={14} />{t('clear')}</button>
+          )}
         </div>
       </Card>
 

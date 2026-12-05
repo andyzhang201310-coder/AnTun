@@ -240,6 +240,9 @@ html.tv .ver-dot { width: 13px; height: 13px; margin-right: 10px; box-shadow: 0 
 .rule-ad-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .rule-add-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .log-toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.copy-state { font-size: 12px; }
+.copy-state.ok { color: var(--success); }
+.copy-state.fail { color: var(--danger); }
 .rule-title { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11.5px; }
 .rule-title .badge { flex: none; }
 .rule-title .rule-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; letter-spacing: -.1px; }
@@ -1075,6 +1078,7 @@ html.tv .backup-msg > svg, html.tv .test-msg > svg, html.tv .inline-msg > svg {
 html.tv .badge-xs { font-size: 22px !important; padding: 6px 12px; }
 /* 日志行 / 诊断行：等宽小字，桌面 12px 放到电视上完全读不出，正文字号起步 */
 html.tv .log-line { font-size: 24px; gap: 14px; padding: 4px 0; }
+html.tv .copy-state { font-size: 24px; }
 /* 固定宽度的 level 栏位（INFO/ERROR）随字号一起放宽，否则文字被裁 */
 html.tv .log-tag { width: 96px; }
 /* 网络诊断结果：桌面是 11.5~12.5px 的辅助小字，电视上远看就是几道细线。

@@ -1,4 +1,4 @@
-import type { Settings, Rule, Endpoint, Protocol } from '../types'
+import type { Settings, Rule, Endpoint, ConnState } from '../types'
 
 /**
  * AnTun 配置渲染器
@@ -142,20 +142,30 @@ export function renderConfig(settings: Settings, rules: Rule[], endpoint: Endpoi
   return lines.join('\n') + '\n'
 }
 
-/** 生成诊断文本（供日志页「复制诊断信息」） */
-export function renderDiagnostics(settings: Settings, platform: string, conn: { connected: boolean; exitIp: string; protocol: Protocol }) {
+/**
+ * 生成排障快照（供日志页「诊断」标签复制给他人）。
+ * 这是**配置与连接状态的实时快照**，不是主动探测；主动探测在设置页「网络诊断」。
+ * 不包含 controlCode：它只是本地控制码默认值，分享出去没有意义。
+ */
+export function renderDiagnostics(settings: Settings, platform: string, conn: ConnState, version: string, capturedAt: number) {
+  const endpoint = conn.endpoint ? `${conn.endpoint.host}:${conn.endpoint.port}` : '-'
   return [
     'AnTun Diagnostics',
+    `capturedAt=${new Date(capturedAt).toISOString()}`,
     `platform=${platform}`,
-    `version=1.0.0`,
-    `connected=${conn.connected}`,
+    `version=${version}`,
+    `tunnel=${conn.connected ? 'connected' : conn.connecting ? 'connecting' : 'idle'}`,
     `protocol=${conn.protocol}`,
+    `session=${conn.session || '-'}`,
+    `endpoint=${endpoint}`,
     `exitIp=${conn.exitIp || '-'}`,
+    `exitCountry=${conn.country || conn.endpoint?.country || '-'}`,
+    `latencyMs=${conn.latency || 0}`,
+    `connectedSince=${conn.startedAt ? new Date(conn.startedAt).toISOString() : '-'}`,
     `mixedPort=${settings.mixedPort}`,
     `apiPort=${settings.apiPort}`,
     `captureMode=${settings.captureMode}`,
     `dnsMode=${settings.dnsMode}`,
     `proxyMode=${settings.proxyMode}`,
-    `controlCode=${settings.controlCode}`,
   ].join('\n')
 }
