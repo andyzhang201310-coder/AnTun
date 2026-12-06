@@ -41,7 +41,9 @@ replace('package.json', /"version":\s*"[^"]+"/, `"version": "${next}"`, 'package
 replace('package-lock.json', /"version":\s*"[^"]+"/, `"version": "${next}"`, 'lock root')
 replace('package-lock.json', /("":\s*\{[\s\S]{0,160}?"version":\s*)"[^"]+"/, `$1"${next}"`, 'lock root package')
 replace('src-tauri/tauri.conf.json', /"version":\s*"[^"]+"/, `"version": "${next}"`, 'tauri')
-replace('src-tauri/tauri.conf.json', /"copyright":\s*"AnTun [^"]+ - MIT License"/, `"copyright": "AnTun ${next} - MIT License"`, 'tauri copyright')
+// 许可证从 MIT 换到 GPL-3.0 后 copyright 行也跟着变了，正则同时接受两种，
+// 否则 bump 会在这一行抛「Version pattern not found」并把整轮改到一半就中断
+replace('src-tauri/tauri.conf.json', /"copyright":\s*"AnTun [^-]+- (?:MIT License|GPL-3\.0)"/, `"copyright": "AnTun ${next} - GPL-3.0"`, 'tauri copyright')
 replace('src-tauri/Cargo.toml', /version\s*=\s*"[^"]+"/, `version = "${next}"`, 'cargo package')
 replace('src-tauri/Cargo.lock', /(name\s*=\s*"antun"\s*\nversion\s*=\s*)"[^"]+"/, `$1"${next}"`, 'cargo lock')
 const aboutPath = path.join(root, 'src/pages/AboutPage.tsx')

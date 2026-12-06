@@ -797,6 +797,21 @@ html.tv .about-brand-mark { width: 78px; height: 78px; border-radius: 20px; }
 html.tv .about-brand-mark svg { width: 40px; height: 40px; }
 html.tv .about-brand-name { font-size: 38px; }
 html.tv .about-brand-tag { font-size: 22px; margin-top: 4px; }
+/* 关于页 · 应用自更新：进度文案原来 11px，电视上三米外完全看不清，按正文档放大；
+   老内核（Chromium 66）flex gap 无效，间距只能用 margin 补，否则三段文字会贴在一起。
+   进度条 6px 在 1080p 面板上几乎看不见，一并加粗。 */
+html.tv .update-progress { margin: 8px 0 18px; }
+html.tv .update-progress .test-progress { height: 12px; border-radius: 8px; margin: 0 0 12px; }
+html.tv .update-progress .bar-meta { font-size: 26px; flex-wrap: wrap; row-gap: 8px; line-height: 1.5; }
+html.tv .update-progress .bar-meta > * + * { margin-left: 16px; }
+html.tv .update-progress .bar-meta .pct { font-size: 30px; }
+/* 更新说明同为 11–12px 小字，同一张卡片里只放大标题、不放大说明会很割裂。
+   26 而不是 24：AboutPage 里这行带 .muted，html.tv .muted 的 !important 会把它压到 26px，
+   写成 24 只是看着像生效了、实际没生效，这里直接对齐 26。 */
+html.tv .release-notes { font-size: 26px; line-height: 1.6; max-height: 300px; }
+html.tv .release-notes .note-h { margin: 12px 0 4px; }
+html.tv .release-notes .note-li { padding-left: 20px; }
+html.tv .release-notes .note-li::before { left: 4px; }
 html.tv .sub-missing { font-size: 26px; }
 html.tv .sub-missing svg { width: 26px; height: 26px; }
 html.tv .proto-readonly { font-size: 26px; padding: 16px 22px; }
