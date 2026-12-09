@@ -362,6 +362,27 @@ class CoreConfigTest {
     }
 
     @Test
+    fun `代理服务器解析器 DoH 优先，引导解析器只写纯 IP`() {
+        // 订阅节点写成域名时，内核要在隧道建立前解析它；裸 UDP 53 在丢包网络必挂，
+        // 表现为「连接超时」，几乎无法定位。与桌面端 core.rs 同口径。
+        val yaml = CoreConfig.render(req(), 42, "s")
+
+        val block = yaml.substringAfter("  proxy-server-nameserver:").substringBefore("\n  nameserver:")
+        val items = block.lines().map { it.trim() }.filter { it.startsWith("- ") }
+        assertTrue("缺 proxy-server-nameserver", items.isNotEmpty())
+        val doh = items.indexOfFirst { it.contains("://") }
+        val plain = items.indexOfFirst { !it.contains("://") }
+        assertTrue("必须 DoH 在前、明文兜底在后", doh >= 0 && plain > doh)
+        assertTrue("DoH 必须是 IP 形式，避免引导解析", items[doh].contains("https://223.5.5.5/dns-query"))
+
+        val boot = yaml.substringAfter("  default-nameserver:").substringBefore("  proxy-server-nameserver:")
+        assertTrue("default-nameserver 不能写 DoH URL", !boot.contains("://"))
+        val cn = boot.indexOf("223.5.5.5")
+        val abroad = boot.indexOf("8.8.8.8")
+        assertTrue("引导解析器应优先墙内地址", cn >= 0 && (abroad < 0 || cn < abroad))
+    }
+
+    @Test
     fun `预检配置最小且不加载规则集`() {
         // tunFd=-1 = 出口预检：只验节点能不能出网，不该把 1.5 MB 规则集解析一遍。
         val yaml = CoreConfig.render(

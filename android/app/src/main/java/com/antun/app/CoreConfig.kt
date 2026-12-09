@@ -36,6 +36,14 @@ object CoreConfig {
     /** 解析器自身流量要放行 DIRECT 的 IP（DoH 目标 + 明文目标，去重）。 */
     private val CN_DNS_DIRECT = listOf("223.5.5.5", "1.12.12.12", "119.29.29.29")
 
+    /**
+     * 引导解析器（`default-nameserver`）只能给**纯 IP**：内核会对它强制 UDP 53，
+     * 写 DoH URL 无效。它的职责是解析 `nameserver` 里出现的域名，因此必须优先选
+     * 墙内真能通的地址 —— 8.8.8.8 / 1.1.1.1 的 53/udp 在墙内几乎必被丢弃，
+     * 放前面等于每次引导白等超时。与桌面端 `BOOTSTRAP_DNS` 一致。
+     */
+    private val BOOTSTRAP_DNS = listOf("223.5.5.5", "119.29.29.29", "1.1.1.1", "8.8.8.8")
+
     /** `nameserver-policy` 里的列表字面量：DoH 在前、明文兜底在后。 */
     private val CN_DNS_POLICY = (CN_DNS_DOH + CN_DNS_PLAIN).joinToString(", ")
 
@@ -316,14 +324,17 @@ object CoreConfig {
             // 解析器的流量必须直连：respect-rules 下若不放行，查询会命中 MATCH
             // 绕进隧道 —— 内网 DNS 在隧道另一头根本不存在，等于解析直接超时。
             // 国内解析器同理：换了 DNS 却仍在境外解析，还多一跳。
-            if (!preflight && dns.isNotEmpty()) {
+            // 内网解析器只在正式连接里放行：预检不走内网域名，没必要带这条。
+            if (!preflight) {
                 lanDnsAddr(lanDns)?.let { ip ->
                     appendLine("  - IP-CIDR,$ip/${if (ip.contains(':')) 128 else 32},DIRECT,no-resolve")
                 }
-                if (cnDirect) {
-                    // DoH 走 443/tcp、明文走 53/udp，IP-CIDR 不区分端口，一套规则覆盖两者
-                    for (ip in CN_DNS_DIRECT) appendLine("  - IP-CIDR,$ip/32,DIRECT,no-resolve")
-                }
+            }
+            // 与模式无关（预检也算）：proxy-server-nameserver 解析订阅节点域名时隧道
+            // 还没建立，绕进 PROXY 就是死锁（地址解析不出来 → 连不上 → 更没隧道）。
+            // DoH 走 443/tcp、明文走 53/udp，IP-CIDR 不区分端口，一套规则覆盖两者。
+            if (dns.isNotEmpty()) {
+                for (ip in CN_DNS_DIRECT) appendLine("  - IP-CIDR,$ip/32,DIRECT,no-resolve")
             }
             // 用户写了 MATCH 就用它兜底，否则用默认的「其余全走代理」
             // 用户写了 MATCH 就用它兜底，否则用默认的「其余全走代理」。
@@ -428,11 +439,12 @@ object CoreConfig {
             appendLine("  ipv6: $ipv6")
             appendLine("  respect-rules: true")
             appendLine("  default-nameserver:")
-            appendLine("    - 1.1.1.1")
-            appendLine("    - 8.8.8.8")
+            for (d in BOOTSTRAP_DNS) appendLine("    - $d")
+            // 订阅节点地址的解析器：这一步发生在**隧道建立之前**，只能用直连可用的解析器。
+            // 之前的 8.8.8.8 / 1.1.1.1 明文在丢 53/udp 的网络里必然超时，节点域名解析
+            // 不出来就整个连不上，报错只有「连接超时」。与国内域名同口径：DoH 优先。
             appendLine("  proxy-server-nameserver:")
-            appendLine("    - 8.8.8.8")
-            appendLine("    - 1.1.1.1")
+            for (d in CN_DNS_DOH + CN_DNS_PLAIN) appendLine("    - $d")
             if (guard) {
                 appendLine("  enhanced-mode: fake-ip")
                 appendLine("  fake-ip-range: 198.18.0.1/16")

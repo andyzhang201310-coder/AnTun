@@ -124,8 +124,16 @@ const CN_DNS_DOH: [&str; 2] = ["https://223.5.5.5/dns-query", "https://1.12.12.1
 /// DoH 兜底：少数环境把到公网 DNS 的 443 也封了，此时退回明文 UDP 仍能解析
 const CN_DNS_PLAIN: [&str; 2] = ["223.5.5.5", "119.29.29.29"];
 /// 解析器自身流量要在 rules 里单独放行 DIRECT 的 IP 集合（DoH 与明文去重）。
-/// respect-rules 下不放行就会命中 MATCH 绕进隧道，等于没换解析器。
+/// respect-rules 下不放行就会命中 MATCH 绕进隧道，等于没换解析器；
+/// `proxy-server-nameserver` 也指向这几个 IP，而那时隧道还没建立，
+/// 所以放行规则在**所有模式**下都要输出（不只 bypass-mainland）。
 const CN_DNS_DIRECT: [&str; 3] = ["223.5.5.5", "1.12.12.12", "119.29.29.29"];
+
+/// `default-nameserver`（引导解析器）只能用**纯 IP**：mihomo 会对它强制 UDP 53，
+/// 写 DoH URL 无效。它的职责是解析 `nameserver` 里出现的域名（用户自定义
+/// `https://dns.google/dns-query` 这类），因此必须优先选墙内真能通的地址 ——
+/// 8.8.8.8 / 1.1.1.1 的 53/udp 在墙内几乎必被丢弃，放在前面等于每次引导白等超时。
+const BOOTSTRAP_DNS: [&str; 4] = ["223.5.5.5", "119.29.29.29", "1.1.1.1", "8.8.8.8"];
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
@@ -1030,8 +1038,19 @@ fn render_dns(
     let mut s = String::from("dns:\n  enable: true\n");
     s.push_str(&format!("  ipv6: {}\n", ipv6));
     s.push_str("  respect-rules: true\n");
-    s.push_str("  default-nameserver:\n    - 1.1.1.1\n    - 8.8.8.8\n");
-    s.push_str("  proxy-server-nameserver:\n    - 8.8.8.8\n    - 1.1.1.1\n");
+    s.push_str("  default-nameserver:\n");
+    for d in BOOTSTRAP_DNS {
+        s.push_str(&format!("    - {d}\n"));
+    }
+    // 代理服务器（订阅节点）地址的解析器。订阅里写域名而不是 IP 很常见，
+    // 而这一步发生在**隧道建立之前**，只能用直连可用的解析器：
+    // 之前的 8.8.8.8 / 1.1.1.1 明文在丢 53/udp 的网络里必然超时，节点地址解析
+    // 不出来就整个连不上，报错只有「连接超时」，几乎无法定位。
+    // 与国内域名同口径：DoH 优先（443/tcp，穿透性最好），明文兜底。
+    s.push_str("  proxy-server-nameserver:\n");
+    for d in CN_DNS_DOH.iter().chain(CN_DNS_PLAIN.iter()) {
+        s.push_str(&format!("    - {d}\n"));
+    }
     if guard {
         s.push_str(
             "  enhanced-mode: fake-ip\n  fake-ip-range: 198.18.0.1/16\n  fake-ip-filter:\n    - '*.lan'\n    - '*.local'\n    - '+.msftconnecttest.com'\n    - '+.msftncsi.com'\n    - 'localhost.ptlogin2.qq.com'\n",
@@ -1227,13 +1246,13 @@ fn render_config(
             let bits = if ip.is_ipv6() { 128 } else { 32 };
             r.push_str(&format!("  - IP-CIDR,{}/{},DIRECT,no-resolve\n", ip, bits));
         }
-        if cn_direct {
-            // 国内解析器的流量必须直连：respect-rules 下，223.5.5.5 / 1.12.12.12
-            // 不单独放行就会命中 MATCH → 查询本身绕进隧道，等于没换解析器（还多一跳）。
-            // DoH 走 443/tcp，明文走 53/udp，IP-CIDR 不区分端口，一套规则覆盖两者。
-            for ip in CN_DNS_DIRECT {
-                r.push_str(&format!("  - IP-CIDR,{}/32,DIRECT,no-resolve\n", ip));
-            }
+        // 解析器地址无条件放行直连（与模式无关）：`proxy-server-nameserver`
+        // 解析订阅节点域名时，隧道往往还没建立，命中 MATCH 走 PROXY 就是死锁 ——
+        // 节点地址解析不出来 → 连不上 → 更不会有隧道。国内域名解析同样需要它们：
+        // respect-rules 下不放行就会绕进隧道，等于没换解析器（还多一跳）。
+        // DoH 走 443/tcp，明文走 53/udp，IP-CIDR 不区分端口，一套规则覆盖两者。
+        for ip in CN_DNS_DIRECT {
+            r.push_str(&format!("  - IP-CIDR,{}/32,DIRECT,no-resolve\n", ip));
         }
         r
     };
@@ -3381,11 +3400,44 @@ mod tests {
     }
 
     #[test]
-    fn custom_and_global_leave_dns_untouched() {
+    fn proxy_server_nameserver_uses_doh() {
+        // 订阅节点写成域名时，内核要在隧道建立前解析它。裸 UDP 53 在丢包网络必挂，
+        // 所以 proxy-server-nameserver 必须 DoH 优先，且引导解析器先选墙内地址。
+        let cfg = cfg_mode("preset", true, "node", false, "proxy", false, "bypass-mainland");
+        let mut in_block = false;
+        let mut lines: Vec<&str> = Vec::new();
+        for l in cfg.lines() {
+            if l.starts_with("  proxy-server-nameserver:") { in_block = true; continue; }
+            if in_block {
+                if !l.starts_with("    - ") { break }
+                lines.push(l.trim().trim_start_matches("- "));
+            }
+        }
+        assert!(!lines.is_empty(), "缺 proxy-server-nameserver");
+        let doh = lines.iter().position(|s| s.starts_with("https://")).expect("没有 DoH");
+        let plain = lines.iter().position(|s| !s.starts_with("https://")).expect("没有明文兜底");
+        assert!(doh < plain, "proxy-server-nameserver 必须 DoH 在前、明文在后");
+        assert!(lines[doh].contains("https://223.5.5.5/dns-query"), "DoH 必须是 IP 形式");
+
+        // 引导解析器只能是纯 IP：写 DoH URL 内核会当无效值忽略（引导直接失效）
+        let boot = cfg.lines().skip_while(|l| !l.contains("default-nameserver:")).nth(1).unwrap().trim();
+        assert!(boot.starts_with("- "), "default-nameserver 缺条目");
+        assert!(!boot.contains("://"), "default-nameserver 不能写 DoH URL");
+        assert!(boot.contains("223.5.5.5"), "引导解析器应优先墙内地址");
+    }
+
+    #[test]
+    fn custom_and_global_leave_dns_strategy_untouched() {
+        // custom / global 不改分流策略，也不需要国内判据；但解析器地址仍要放行直连 ——
+        // proxy-server-nameserver 要用它们解析订阅节点域名，那时隧道还没建立。
         for mode in ["custom", "global"] {
             let cfg = cfg_mode("preset", true, "warp", false, "proxy", false, mode);
             assert!(!cfg.contains("nameserver-policy"), "{mode} 不该改 DNS 策略");
-            assert!(!cfg.contains("223.5.5.5"), "{mode} 不该引入国内解析器");
+            assert!(!cfg.contains("RULE-SET,cn-domain"), "{mode} 不该带国内判据");
+            assert!(
+                cfg.contains("  - IP-CIDR,223.5.5.5/32,DIRECT,no-resolve"),
+                "{mode} 仍需放行解析器地址，否则节点域名解析会绕进隧道"
+            );
         }
     }
 

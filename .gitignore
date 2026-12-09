@@ -77,6 +77,7 @@ update.json.sig
 .tmp-test/
 .tmp-rel/
 .tmp-core-e2e/
+.tmp-dns/
 
 # 更新签名私钥：绝不入库
 .keys/
