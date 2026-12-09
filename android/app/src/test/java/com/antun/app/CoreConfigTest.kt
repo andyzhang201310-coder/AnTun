@@ -282,7 +282,12 @@ class CoreConfigTest {
         // 不再内联：11 万条逐条拼进 rules 会让配置涨到 2 MB
         assertTrue("不该再内联网段", !yaml.contains("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"))
         // DNS 用一条 rule-set 引用顶掉逐条 policy
-        assertTrue("DNS 应引用规则集", yaml.contains("\"rule-set:cn-domain\": [223.5.5.5, 119.29.29.29]"))
+        assertTrue(
+            "DNS 应引用规则集，且 DoH 在前、明文兜底在后",
+            yaml.contains(
+                "\"rule-set:cn-domain\": [https://223.5.5.5/dns-query, https://1.12.12.12/dns-query, 223.5.5.5, 119.29.29.29]"
+            )
+        )
         assertTrue("不该逐条铺 policy", !yaml.contains("\"+.baidu.com\""))
         File("build/antun-test-config-ruleset.yaml").apply { parentFile?.mkdirs() }.writeText(yaml)
 
@@ -350,7 +355,10 @@ class CoreConfigTest {
         val cn = yaml.indexOf("\"+.baidu.com\"")
         assertTrue("缺内网策略", lan > pol)
         assertTrue("缺国内策略", cn > lan)
+        // DoH 目标（443/tcp）与明文目标（53/udp）都要直连，否则查询绕隧道必超时
         assertTrue(yaml.contains("  - IP-CIDR,223.5.5.5/32,DIRECT,no-resolve"))
+        assertTrue(yaml.contains("  - IP-CIDR,1.12.12.12/32,DIRECT,no-resolve"))
+        assertTrue(yaml.contains("  - IP-CIDR,119.29.29.29/32,DIRECT,no-resolve"))
     }
 
     @Test

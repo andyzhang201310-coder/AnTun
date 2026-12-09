@@ -18,8 +18,26 @@ import org.json.JSONObject
  */
 object CoreConfig {
 
-    /** 国内解析器：阿里 DNS + 腾讯 DNS，与桌面端 `CN_DNS` 完全一致。 */
-    private val CN_DNS = listOf("223.5.5.5", "119.29.29.29")
+    /**
+     * 国内解析器，首选 **IP 形式的 DoH**：阿里 `223.5.5.5` / DNSPod `1.12.12.12`。
+     * 写成 IP 就不需要本地引导解析，不会出现「解析器域名本身要解析」的循环。
+     *
+     * 为什么不用裸 UDP 53：部分网络（企业网、部分家宽）对 53/udp 做丢弃或限速，
+     * 内核拿到 `dns resolve failed: context deadline exceeded`，而且**必须等满超时
+     * 才会回落**——每次国内域名解析白等约 5s。实测同一份配置只换传输方式：
+     * UDP 版网盘登录接口全是 000@5.0s，DoH 版 404/200/200@0.36–0.56s。
+     * 与桌面端 `CN_DNS_DOH` / `CN_DNS_PLAIN` 完全一致。
+     */
+    private val CN_DNS_DOH = listOf("https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query")
+
+    /** DoH 兜底：少数环境把到公网 DNS 的 443 也封了，此时退回明文 UDP 仍能解析。 */
+    private val CN_DNS_PLAIN = listOf("223.5.5.5", "119.29.29.29")
+
+    /** 解析器自身流量要放行 DIRECT 的 IP（DoH 目标 + 明文目标，去重）。 */
+    private val CN_DNS_DIRECT = listOf("223.5.5.5", "1.12.12.12", "119.29.29.29")
+
+    /** `nameserver-policy` 里的列表字面量：DoH 在前、明文兜底在后。 */
+    private val CN_DNS_POLICY = (CN_DNS_DOH + CN_DNS_PLAIN).joinToString(", ")
 
     /**
      * 内网域名后缀的默认集合，与桌面端 `LAN_DNS_SUFFIXES` 完全一致。
@@ -303,7 +321,8 @@ object CoreConfig {
                     appendLine("  - IP-CIDR,$ip/${if (ip.contains(':')) 128 else 32},DIRECT,no-resolve")
                 }
                 if (cnDirect) {
-                    for (ip in CN_DNS) appendLine("  - IP-CIDR,$ip/32,DIRECT,no-resolve")
+                    // DoH 走 443/tcp、明文走 53/udp，IP-CIDR 不区分端口，一套规则覆盖两者
+                    for (ip in CN_DNS_DIRECT) appendLine("  - IP-CIDR,$ip/32,DIRECT,no-resolve")
                 }
             }
             // 用户写了 MATCH 就用它兜底，否则用默认的「其余全走代理」
@@ -437,10 +456,10 @@ object CoreConfig {
             if (cnRuleSet) {
                 // 一份清单同时驱动路由与 DNS：11 万条逐条铺 policy 会让 dns 段涨到
                 // 4 MB 以上，改为引用上面 rule-providers 里的 cn-domain，一行顶全部。
-                policy.appendLine("    \"rule-set:cn-domain\": [${CN_DNS[0]}, ${CN_DNS[1]}]")
+                policy.appendLine("    \"rule-set:cn-domain\": [$CN_DNS_POLICY]")
             } else if (cnDomains.isNotEmpty()) {
-                policy.appendLine("    # 国内域名 → 国内解析器（直连，见 rules 里的 IP-CIDR 段）")
-                for (d in cnDomains) policy.appendLine("    \"+.$d\": [${CN_DNS[0]}, ${CN_DNS[1]}]")
+                policy.appendLine("    # 国内域名 → 国内解析器（DoH 优先，明文兜底；直连，见 rules 里的 IP-CIDR 段）")
+                for (d in cnDomains) policy.appendLine("    \"+.$d\": [$CN_DNS_POLICY]")
             }
             if (policy.isNotEmpty()) {
                 appendLine("  nameserver-policy:")

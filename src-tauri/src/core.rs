@@ -112,10 +112,20 @@ const MASQUE_SERVER: &str = "162.159.198.1";
 const MASQUE_SNI: &str = "consumer-masque.cloudflareclient.com";
 const MASQUE_PORT: u16 = 500;
 
-/// 「国内直连」模式给国内域名用的解析器：阿里 223.5.5.5 / 腾讯 119.29.29.29。
-/// 只在 bypass-mainland 下启用，且必须在 rules 里给这两个 IP 单独放行 DIRECT，
-/// 否则 respect-rules 会让 DNS 查询本身绕进隧道。
-const CN_DNS: [&str; 2] = ["223.5.5.5", "119.29.29.29"];
+/// 「国内直连」模式给国内域名用的解析器，首选 **IP 形式的 DoH**：
+/// 阿里 223.5.5.5 / DNSPod 1.12.12.12。写成 IP 就不需要本地引导解析，
+/// 不会出现「解析器域名本身要解析」的循环。
+///
+/// 为什么不用裸 UDP 53：部分网络（企业网、部分家宽）对 53/udp 做丢弃或限速，
+/// mihomo 拿到的是 `dns resolve failed: context deadline exceeded`，而且**必须
+/// 等满超时才会回落**——每次国内域名解析白等约 5s。实测同一份配置只换传输方式：
+/// UDP 版阿里云盘/百度网盘/登录接口全是 000@5.0s，DoH 版 404/200/200@0.36–0.56s。
+const CN_DNS_DOH: [&str; 2] = ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"];
+/// DoH 兜底：少数环境把到公网 DNS 的 443 也封了，此时退回明文 UDP 仍能解析
+const CN_DNS_PLAIN: [&str; 2] = ["223.5.5.5", "119.29.29.29"];
+/// 解析器自身流量要在 rules 里单独放行 DIRECT 的 IP 集合（DoH 与明文去重）。
+/// respect-rules 下不放行就会命中 MATCH 绕进隧道，等于没换解析器。
+const CN_DNS_DIRECT: [&str; 3] = ["223.5.5.5", "1.12.12.12", "119.29.29.29"];
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
@@ -1052,20 +1062,25 @@ fn render_dns(
         }
     }
     if cn_policy {
+        // 列表顺序即尝试顺序：先 DoH（443/tcp，穿透性最好），再明文 UDP 兜底。
+        // mihomo 只在当前项**超时**后才试下一项，所以把慢的明文放最后。
+        let mut list: Vec<String> = CN_DNS_DOH.iter().map(|s| s.to_string()).collect();
+        list.extend(CN_DNS_PLAIN.iter().map(|s| s.to_string()));
+        let joined = list.join(", ");
         if cn_rule_set {
             // 一份清单同时驱动路由与 DNS。11 万条域名逐条铺 policy 会让 dns 段涨到
             // 4 MB 以上，且每次启停都要重新解析；`rule-set:` 引用只需一行。
             policy.push_str(&format!(
-                "    # 国内域名 → 国内解析器（引用 rule-providers 里的 cn-domain）\n    \"rule-set:cn-domain\": [{}, {}]\n",
-                CN_DNS[0], CN_DNS[1]
+                "    # 国内域名 → 国内解析器（DoH 优先，明文兜底；引用 rule-providers 里的 cn-domain）\n    \"rule-set:cn-domain\": [{}]\n",
+                joined
             ));
         } else {
             // 回落路径：规则集不可用时逐条展开（仅测试与降级场景会走到）
             policy.push_str(
-                "    # 国内域名 → 国内解析器（直连，见 rules 里的 CN_DNS 段）\n",
+                "    # 国内域名 → 国内解析器（DoH 优先，明文兜底；直连，见 rules 里的 CN_DNS 段）\n",
             );
             for d in crate::cn_direct::domains() {
-                policy.push_str(&format!("    \"+.{}\": [{}, {}]\n", d, CN_DNS[0], CN_DNS[1]));
+                policy.push_str(&format!("    \"+.{}\": [{}]\n", d, joined));
             }
         }
     }
@@ -1213,9 +1228,10 @@ fn render_config(
             r.push_str(&format!("  - IP-CIDR,{}/{},DIRECT,no-resolve\n", ip, bits));
         }
         if cn_direct {
-            // 国内解析器的流量必须直连：respect-rules 下，223.5.5.5 不单独放行会命中
-            // MATCH → 查询本身绕进隧道，等于没换解析器（还多一跳）。
-            for ip in CN_DNS {
+            // 国内解析器的流量必须直连：respect-rules 下，223.5.5.5 / 1.12.12.12
+            // 不单独放行就会命中 MATCH → 查询本身绕进隧道，等于没换解析器（还多一跳）。
+            // DoH 走 443/tcp，明文走 53/udp，IP-CIDR 不区分端口，一套规则覆盖两者。
+            for ip in CN_DNS_DIRECT {
                 r.push_str(&format!("  - IP-CIDR,{}/32,DIRECT,no-resolve\n", ip));
             }
         }
@@ -3331,15 +3347,37 @@ mod tests {
         assert!(cfg.contains("  nameserver-policy:\n"), "缺少国内域名解析策略");
         // 11 万条域名逐条铺 policy 会让 dns 段涨到 4 MB，改为引用规则集（一份清单两用）
         assert!(
-            cfg.contains("\"rule-set:cn-domain\": [223.5.5.5, 119.29.29.29]"),
-            "DNS 应按规则集分流"
+            cfg.contains(
+                "\"rule-set:cn-domain\": [https://223.5.5.5/dns-query, https://1.12.12.12/dns-query, 223.5.5.5, 119.29.29.29]"
+            ),
+            "DNS 应按规则集分流，且 DoH 在前、明文兜底在后"
         );
-        assert!(cfg.contains("  - IP-CIDR,223.5.5.5/32,DIRECT,no-resolve"));
-        assert!(cfg.contains("  - IP-CIDR,119.29.29.29/32,DIRECT,no-resolve"));
+        // DoH 目标（443/tcp）与明文目标（53/udp）都要直连，否则查询绕隧道必超时
+        for ip in ["223.5.5.5", "1.12.12.12", "119.29.29.29"] {
+            assert!(
+                cfg.contains(&format!("  - IP-CIDR,{}/32,DIRECT,no-resolve", ip)),
+                "{ip} 未放行直连"
+            );
+        }
         // policy 引用的规则集必须先定义好（dns 段在 rule-providers 之后）
         let prov = cfg.find("rule-providers:").unwrap();
         let pol = cfg.find("nameserver-policy").unwrap();
         assert!(prov < pol, "nameserver-policy 引用规则集，必须排在定义之后");
+    }
+
+    #[test]
+    fn cn_dns_prefers_doh_over_plain_udp() {
+        // 裸 UDP 53 在部分网络被丢，mihomo 要等满超时才回落（实测每次白等 ~5s，
+        // 表现为国内网盘登录/上传极慢）。DoH 必须排在明文前面。
+        let cfg = cfg_mode("preset", true, "warp", false, "proxy", false, "bypass-mainland");
+        let line = cfg
+            .lines()
+            .find(|l| l.contains("\"rule-set:cn-domain\""))
+            .expect("缺国内域名策略");
+        let doh = line.find("https://").expect("没有 DoH 解析器");
+        let plain = line.find("119.29.29.29").expect("没有明文兜底");
+        assert!(doh < plain, "DoH 必须排在明文 UDP 之前");
+        assert!(line.contains("https://223.5.5.5/dns-query"), "DoH 必须用 IP 形式，避免引导解析");
     }
 
     #[test]
