@@ -51,6 +51,19 @@ function makeEndpoints(protocol: Protocol, probes?: Map<string, number>): Endpoi
 }
 
 /**
+ * 内置端点表（未测速，latency 全为 0）。
+ *
+ * 「扫描」是手动动作，store 里的 `endpoints` 初值是空数组；不扫描就连接时，
+ * 自动择优拿不到任何候选，只能退化成「用凭证自带端点试一次」。而凭证端点落在
+ * `162.159.192.x` 这族，一旦该族在当前网络不可达（2026-12-11 实测三个全超时），
+ * 连接就必失败，表现为「外网连通性检查失败（HTTP 000）」。
+ * 所以连接前没有候选时，用它兜底把候选池补出来。
+ */
+export function defaultEndpoints(protocol: Protocol): Endpoint[] {
+  return makeEndpoints(protocol)
+}
+
+/**
  * Web 适配器：纯浏览器环境仅用于 UI 演示。
  * 明确不产生"已连接"的假状态——connect 会抛错，提示需要桌面端/桥接。
  */

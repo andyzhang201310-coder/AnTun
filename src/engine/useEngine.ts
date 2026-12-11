@@ -1,8 +1,9 @@
 import { useCallback, useEffect } from 'react'
 import { useStore, useLive, flushPersist } from '../store'
-import { createAdapter } from './adapters'
+import { createAdapter, defaultEndpoints } from './adapters'
+import { autoCandidates as autoCandidatesPure, rankEndpoints as rankEndpointsPure } from './endpointPick'
 import { initDesktopBridge } from '../desktop'
-import type { EngineAdapter, ConnectOptions, ConnState, Endpoint, Settings, NodeStat, SubNode, SavedNode } from '../types'
+import type { EngineAdapter, ConnectOptions, ConnState, Endpoint, NodeStat, SubNode, SavedNode } from '../types'
 import { tr } from '../i18n'
 
 // ============ 全局单例引擎 ============
@@ -102,25 +103,12 @@ export function engineMarkDisconnected(reason: string): void {
 /**
  * 按设置里的排序偏好排列候选端点。
  * WARP 端点是 anycast，"colo 优先"没有意义，退化为按地址排序便于人工核对。
+ *
+ * 择优与排序的实现在 `endpointPick.ts`（纯函数，可离机验证）：这里只做转发，
+ * 免得再出现「未测速时取前三个全落在同一死块上」这类只靠肉眼发现不了的问题。
  */
-function rankEndpoints(list: Endpoint[], rank: Settings['endpointRank']): Endpoint[] {
-  const arr = [...list]
-  if (rank === 'loss') {
-    return arr.sort((a, b) => a.loss - b.loss || (a.latency || Number.MAX_SAFE_INTEGER) - (b.latency || Number.MAX_SAFE_INTEGER))
-  }
-  if (rank === 'colo') return arr.sort((a, b) => a.host.localeCompare(b.host))
-  return arr.sort((a, b) => (a.latency || Number.MAX_SAFE_INTEGER) - (b.latency || Number.MAX_SAFE_INTEGER))
-}
-
-/**
- * 自动择优候选：优先用「实测可用」的端点（latency>0 且无丢包），
- * 取排名前 3 个依次尝试；一个都没测过时退回全部列表（连接时仍会带默认端点）。
- */
-function autoCandidates(list: Endpoint[], rank: Settings['endpointRank']): Endpoint[] {
-  const tested = list.filter((e) => e.latency > 0 && e.loss === 0)
-  const pool = tested.length ? tested : list
-  return rankEndpoints(pool, rank).slice(0, 3)
-}
+const rankEndpoints = rankEndpointsPure
+const autoCandidates = autoCandidatesPure
 
 /** 一次连接尝试：端点（warp 模式换这个）+ 前置节点（订阅模式换这个） */
 interface AttemptPlan {
@@ -173,7 +161,14 @@ async function engineConnect(optsOverride?: Partial<ConnectOptions>): Promise<bo
     const plan: AttemptPlan[] = pinned
       ? [{ ep: pinned }]
       : (() => {
-        const list = autoCandidates(s.endpoints, s.settings.endpointRank)
+        // 没扫描过就没有候选：用内置端点表兜底，否则只剩「凭证自带端点试一次」，
+        // 那个端点一旦落在不可达的地址块上就必然失败（见 defaultEndpoints 注释）。
+        const pool = s.endpoints.length ? s.endpoints : defaultEndpoints(s.settings.proto)
+        // 订阅模式换的是节点不是端点，这条日志只对 WARP 模式有意义
+        if (!s.endpoints.length && !frontNode) {
+          s.log('INFO', `endpoints 未扫描，使用内置候选池（${pool.length} 个，${s.settings.proto}）`)
+        }
+        const list = autoCandidates(pool, s.settings.endpointRank)
         const eps: AttemptPlan[] = list.length ? list.map((ep) => ({ ep })) : [{ ep: null }]
         if (!frontNode) return eps
         // 订阅模式：端点换不换都是同一条节点链路（节点才是出口），
