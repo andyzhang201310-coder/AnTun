@@ -114,6 +114,11 @@ const autoCandidates = autoCandidatesPure
 interface AttemptPlan {
   ep: Endpoint | null
   node?: SubNode | SavedNode
+  /**
+   * 这一次尝试把 WARP 从链路里摘掉，直接以节点出口。
+   * 只用于「承载节点扛不住 WARP」的降级（见 catch 分支），不写回用户设置。
+   */
+  nodeExit?: boolean
 }
 
 async function engineConnect(optsOverride?: Partial<ConnectOptions>): Promise<boolean> {
@@ -180,6 +185,9 @@ async function engineConnect(optsOverride?: Partial<ConnectOptions>): Promise<bo
     s.addHistory('probe endpoint -> verify exit')
 
     let lastErr = '连接失败'
+    // 这次连接里 WARP 是否参与：订阅模式选「节点出口」且不承载 WARP 时，WARP 完全不参与
+    const warpInPlay = !(s.settings.connMode === 'subscription' && s.settings.subExit === 'node' && !s.settings.subViaWarp)
+    let fallbackTried = false
     for (let i = 0; i < plan.length; i++) {
       // 已取消：不要换下一个端点继续试（那会重新起一次完整连接）
       if (cancelRequested) break
@@ -196,7 +204,12 @@ async function engineConnect(optsOverride?: Partial<ConnectOptions>): Promise<bo
         frontType: node?.nodeType,
         captureMode: s.settings.captureMode,
         psiphon: !ON_ANDROID && s.settings.psiphon && s.settings.connMode === 'warp',
-        settings: { ...s.settings, timeoutSec },
+        settings: {
+          ...s.settings,
+          timeoutSec,
+          // 降级尝试：把 WARP 摘掉，节点直接出站
+          ...(attempt.nodeExit ? { subExit: 'node' as const, subViaWarp: false } : {}),
+        },
         rules: s.rules,
         ...optsOverride,
       }
@@ -275,6 +288,19 @@ async function engineConnect(optsOverride?: Partial<ConnectOptions>): Promise<bo
         // 注意：「节点不通」不再直接停手 —— 那正是换下一个备用节点该做的事。
         const msg = String(e.message || '')
         if (/系统撤掉了底层网络/.test(msg)) break
+        // WARP 经节点承载时，承载节点若只支持 TCP（vless / vmess + ws 这类走 Pages
+        // Worker 的节点），WARP 的 UDP 握手会被服务端直接关掉，内核日志是：
+        //   [WG](WARP) read packet: ws closed: 1008 握手超时：协议头不完整或认证失败
+        // 而节点本身是通的（单独跑内核实测 204 @0.7s）。这种组合永远连不上，
+        // 与其报「外网连通性检查失败（HTTP 000）」让人以为节点坏了，不如当场降级成
+        // 节点出口重试一次。只降级这一次：用户设置不动，下次连接仍按原设置试。
+        if (!fallbackTried && node && !attempt.nodeExit && warpInPlay && /1008|协议头不完整/.test(msg)) {
+          fallbackTried = true
+          s.log('WARN', 'node 扛不住 WARP（服务端 1008：协议头不完整），改用节点出口重试')
+          s.addHistory('fallback: WARP 出口 -> 节点出口', false)
+          plan.splice(i + 1, 0, { ep: null, node, nodeExit: true })
+          continue
+        }
         if (i < plan.length - 1) {
           const next = plan[i + 1]
           const nextLabel = next.node ? next.node.name : (next.ep ? `${next.ep.host}:${next.ep.port}` : '—')

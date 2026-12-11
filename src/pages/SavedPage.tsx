@@ -106,7 +106,7 @@ export function SavedPage() {
     stopNodeTest()
   }
 
-  const useNode = async (n: SavedNode) => {
+  const applyNode = async (n: SavedNode) => {
     store.setSetting('connMode', 'subscription')
     store.setSetting('frontNodeId', n.id)
     setMsg({ ok: true, text: t('savedUsed', { name: displayNodeName(n.name) }) })
@@ -313,7 +313,7 @@ export function SavedPage() {
                           <button className="icon-btn" title={t('savedTestSpeed')} disabled={busy} onClick={() => void runTest([n.id], true)}>
                             <Gauge size={14} />
                           </button>
-                          <button className="icon-btn" title={t('savedUse')} onClick={() => void useNode(n)}>
+                          <button className="icon-btn" title={t('savedUse')} onClick={() => void applyNode(n)}>
                             <ArrowRight size={14} />
                           </button>
                           <button className="icon-btn danger" title={t('savedDeleteOne')} onClick={() => removeOne(n)}>
